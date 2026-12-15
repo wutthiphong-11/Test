@@ -1,4 +1,4 @@
--- STAR HUB | Fixed Combat (ระบบฉีด Inject ลื่นไม่แลค), 3D Skin, Verified Kill VFX & KillFeed Only Ours
+-- STAR HUB | Fixed Combat, 3D Skin, Verified Kill VFX & Zero Kill-Border (ลบกรอบจอตอนสังหาร 100%)
 
 local Svc = {
 	Players = game:GetService("Players"),
@@ -357,6 +357,23 @@ end
 -- ============================================================================
 -- 1. โหลดโมดูลหลัก & ปิดระบบกรอบจอทุกตัวตั้งแต่เริ่มต้น
 -- ============================================================================
+local BorderNamePatterns = {
+	"border", "vignette", "killflash", "screenflash", "hitoverlay", "killoverlay",
+	"bloodoverlay", "damageoverlay", "screenfx", "screenoverlay", "edgeglow",
+	"killframe", "finisherui", "finishergui", "killborder", "hakuroborder", "chainborder",
+}
+
+function Helper.matchesBorderPattern(str)
+	if type(str) ~= "string" or str == "" then return false end
+	local low = str:lower()
+	for _, pat in ipairs(BorderNamePatterns) do
+		if low:find(pat, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 function Helper.collectBorderTexturesFromTable(tbl, visited)
 	if type(tbl) ~= "table" then return end
 	visited = visited or {}
@@ -366,11 +383,12 @@ function Helper.collectBorderTexturesFromTable(tbl, visited)
 	for k, v in pairs(tbl) do
 		local kLow = tostring(k):lower()
 		if type(v) == "string" then
-			if kLow:find("border") or kLow:find("vignette") or kLow:find("flash") or kLow:find("overlay") then
+			if Helper.matchesBorderPattern(kLow) or kLow:find("edge", 1, true) then
 				Mods.BlockedBorderTextures[v] = true
 				local numId = v:match("(%d+)")
 				if numId then
 					Mods.BlockedBorderTextures["rbxassetid://" .. numId] = true
+					Mods.BlockedBorderTextures[numId] = true
 				end
 			end
 		elseif type(v) == "table" then
@@ -389,7 +407,7 @@ end
 
 function Helper.disableBorderModule(mod)
 	if type(mod) ~= "table" then return end
-	for _, resetName in ipairs({ "hide", "stop", "clear", "reset", "destroy" }) do
+	for _, resetName in ipairs({ "hide", "stop", "clear", "reset", "destroy", "cleanup" }) do
 		if type(mod[resetName]) == "function" then
 			pcall(mod[resetName])
 		end
@@ -397,7 +415,7 @@ function Helper.disableBorderModule(mod)
 	for k, fn in pairs(mod) do
 		if type(fn) == "function" then
 			local low = tostring(k):lower()
-			if low ~= "hide" and low ~= "stop" and low ~= "clear" and low ~= "reset" and low ~= "destroy" then
+			if low ~= "hide" and low ~= "stop" and low ~= "clear" and low ~= "reset" and low ~= "destroy" and low ~= "cleanup" then
 				Helper.neuterClosure(fn)
 				mod[k] = function() end
 			end
@@ -417,7 +435,7 @@ function Helper.unlockModuleUpvalues(tbl, visited)
 			if ok and type(uvs) == "table" then
 				for idx, uv in pairs(uvs) do
 					if type(uv) == "table" then
-						if uv.Attack ~= nil or uv.Hit ~= nil or uv.Kill ~= nil or uv.Passive ~= nil or uv.KillBorder ~= nil or uv.Vignette ~= nil or uv.Border ~= nil then
+						if uv.Attack ~= nil or uv.Hit ~= nil or uv.Kill ~= nil or uv.Passive ~= nil or uv.KillBorder ~= nil or uv.Vignette ~= nil or uv.Border ~= nil or uv.ScreenBorder ~= nil then
 							pcall(function()
 								if uv.Passive ~= nil then uv.Passive = true end
 								if uv.Attack ~= nil then uv.Attack = true end
@@ -425,23 +443,22 @@ function Helper.unlockModuleUpvalues(tbl, visited)
 								if uv.Kill ~= nil then uv.Kill = true end
 								if uv.Audio ~= nil then uv.Audio = true end
 								if uv.Combo ~= nil then uv.Combo = true end
-								if uv.KillBorder ~= nil then uv.KillBorder = false end
-								if uv.Border ~= nil then uv.Border = false end
-								if uv.Vignette ~= nil then uv.Vignette = false end
-								if uv.ScreenBorder ~= nil then uv.ScreenBorder = false end
-								if uv.Flash ~= nil then uv.Flash = false end
+								for kField in pairs(uv) do
+									if Helper.matchesBorderPattern(tostring(kField)) then
+										uv[kField] = false
+									end
+								end
 							end)
 						end
 					elseif type(uv) == "function" and Ext.debuginfo then
-						local src = tostring(Ext.debuginfo(uv, "s") or ""):lower()
-						local fname = tostring(Ext.debuginfo(uv, "n") or ""):lower()
-						if src:find("border") or src:find("vignette") or fname:find("border") or fname:find("vignette") then
+						local src = tostring(Ext.debuginfo(uv, "s") or "")
+						local fname = tostring(Ext.debuginfo(uv, "n") or "")
+						if Helper.matchesBorderPattern(src) or Helper.matchesBorderPattern(fname) then
 							Helper.neuterClosure(uv)
 							pcall(Ext.setupvalue, v, idx, function() end)
 						end
 					elseif typeof(uv) == "Instance" then
-						local low = uv.Name:lower()
-						if low:find("border") or low:find("vignette") or low:find("flash") then
+						if Helper.matchesBorderPattern(uv.Name) then
 							if uv:IsA("LayerCollector") then uv.Enabled = false end
 							if uv:IsA("GuiObject") then uv.Visible = false end
 						end
@@ -530,8 +547,12 @@ pcall(function()
 			if desc:IsA("ModuleScript") and desc ~= fpMod and desc ~= cfgMod and desc ~= rigMod then
 				local ok, m = pcall(require, desc)
 				if ok and type(m) == "table" then
-					table.insert(Mods.ExtraFinisherModules, m)
-					Helper.collectBorderTexturesFromTable(m)
+					if Helper.matchesBorderPattern(desc.Name) then
+						Helper.disableBorderModule(m)
+					else
+						table.insert(Mods.ExtraFinisherModules, m)
+						Helper.collectBorderTexturesFromTable(m)
+					end
 				end
 			end
 		end
@@ -590,8 +611,7 @@ pcall(function()
 				if Mods.HakuroConfig.Enabled.Combo ~= nil then Mods.HakuroConfig.Enabled.Combo = true end
 				Mods.HakuroConfig.Enabled.KillBorder = false
 				for k in pairs(Mods.HakuroConfig.Enabled) do
-					local low = tostring(k):lower()
-					if low:find("border") or low:find("vignette") or low:find("flash") then
+					if Helper.matchesBorderPattern(tostring(k)) then
 						Mods.HakuroConfig.Enabled[k] = false
 					end
 				end
@@ -644,13 +664,10 @@ pcall(function()
 		local uiFolder = Mods.HakuroRoot:FindFirstChild("UI")
 		if uiFolder then
 			for _, child in ipairs(uiFolder:GetDescendants()) do
-				if child:IsA("ModuleScript") then
-					local low = child.Name:lower()
-					if low:find("border") or low:find("vignette") or low:find("flash") then
-						local ok, uiMod = pcall(require, child)
-						if ok and type(uiMod) == "table" then
-							Helper.disableBorderModule(uiMod)
-						end
+				if child:IsA("ModuleScript") and Helper.matchesBorderPattern(child.Name) then
+					local ok, uiMod = pcall(require, child)
+					if ok and type(uiMod) == "table" then
+						Helper.disableBorderModule(uiMod)
 					end
 				end
 			end
@@ -666,7 +683,7 @@ for _, m in ipairs(Mods.ExtraFinisherModules) do
 end
 
 -- ============================================================================
--- 2. บล็อกเอฟเฟกต์กรอบจอ / ขอบมืด / จอแฟลช / Blur (Zero-Scan ลดแลคตอนสังหาร)
+-- 2. บล็อกเอฟเฟกต์กรอบจอ / ขอบมืด / จอแฟลช / Blur (ดักทั้งชื่อ + ขนาดเต็มจอช่วงคิล)
 -- ============================================================================
 local LastBorderClearTick = 0
 
@@ -686,25 +703,48 @@ function BorderSys.isProtectedGameGui(inst)
 	return false
 end
 
-function BorderSys.isScreenBorderGuiObject(inst)
-	if typeof(inst) ~= "Instance" then return false end
+function BorderSys.isFullscreenOverlayDuringKill(inst)
+	if (os.clock() - State.LastKillVfxTime) > 2.5 then return false end
 	if BorderSys.isProtectedGameGui(inst) then return false end
 
-	local low = inst.Name:lower()
-	local parentLow = inst.Parent and inst.Parent.Name:lower() or ""
-
 	if inst:IsA("ScreenGui") then
-		if low:find("border") or low:find("vignette") or low:find("killflash") or low:find("screenflash") then
-			return true
+		local low = inst.Name:lower()
+		if low:find("chat") or low:find("bubble") or low:find("backpack") or low:find("playerlist") or low:find("touch") then
+			return false
+		end
+		-- ถ้า ScreenGui ถูกสร้างหรือเปิดช่วงวินาทีที่สังหาร และมี ImageLabel เต็มจอ
+		for _, ch in ipairs(inst:GetChildren()) do
+			if (ch:IsA("ImageLabel") or ch:IsA("Frame") or ch:IsA("CanvasGroup")) and ch.Visible then
+				if ch.Size.X.Scale >= 0.90 and ch.Size.Y.Scale >= 0.90 then
+					if ch:IsA("ImageLabel") or ch:FindFirstChildOfClass("UIGradient") or ch:FindFirstChildOfClass("UIStroke") then
+						return true
+					end
+				end
+			end
 		end
 		return false
 	end
 
-	if not inst:IsA("GuiObject") then return false end
+	if inst:IsA("ImageLabel") or inst:IsA("Frame") or inst:IsA("CanvasGroup") then
+		if inst.Size.X.Scale >= 0.90 and inst.Size.Y.Scale >= 0.90 then
+			if inst:IsA("ImageLabel") then
+				return true
+			end
+			if inst:FindFirstChildOfClass("UIGradient") or inst:FindFirstChildOfClass("UIStroke") then
+				return true
+			end
+		end
+	end
 
-	if low:find("border") or low:find("vignette") or low:find("killflash") or low:find("screenflash")
-		or low:find("hitoverlay") or low:find("killoverlay") or low:find("bloodoverlay") or low:find("damageoverlay")
-		or parentLow:find("killborder") or parentLow:find("hakuroborder") or parentLow:find("screenborder") or parentLow:find("vignette") then
+	return false
+end
+
+function BorderSys.isScreenBorderGuiObject(inst)
+	if typeof(inst) ~= "Instance" then return false end
+	if BorderSys.isProtectedGameGui(inst) then return false end
+
+	local fullLow = inst:GetFullName():lower()
+	if Helper.matchesBorderPattern(fullLow) then
 		return true
 	end
 
@@ -712,6 +752,14 @@ function BorderSys.isScreenBorderGuiObject(inst)
 		if Mods.BlockedBorderTextures[inst.Image] then
 			return true
 		end
+		local numId = inst.Image:match("(%d+)")
+		if numId and (Mods.BlockedBorderTextures[numId] or Mods.BlockedBorderTextures["rbxassetid://" .. numId]) then
+			return true
+		end
+	end
+
+	if BorderSys.isFullscreenOverlayDuringKill(inst) then
+		return true
 	end
 
 	return false
@@ -731,6 +779,11 @@ function BorderSys.lockOutBorderGui(inst)
 		inst.Visible = false
 		if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
 			inst.ImageTransparency = 1
+			if not Cache.LockedBorderObjects[inst] then
+				inst:GetPropertyChangedSignal("ImageTransparency"):Connect(function()
+					if inst.ImageTransparency < 1 then inst.ImageTransparency = 1 end
+				end)
+			end
 		end
 		if not Cache.LockedBorderObjects[inst] then
 			Cache.LockedBorderObjects[inst] = true
@@ -743,9 +796,10 @@ end
 
 function BorderSys.isKillPostEffect(eff)
 	if not eff or not eff.Parent then return false end
+	if Helper.matchesBorderPattern(eff.Name) then return true end
 	local low = eff.Name:lower()
 	if low:find("kill") or low:find("hit") or low:find("finisher") or low:find("hakuro")
-		or low:find("blood") or low:find("damage") or low:find("fx") or low:find("flash") or low:find("border") then
+		or low:find("blood") or low:find("damage") or low:find("fx") then
 		return true
 	end
 	return (os.clock() - State.LastKillVfxTime) <= 2.5
@@ -774,13 +828,32 @@ function BorderSys.watchPostEffect(eff)
 	end
 end
 
--- ใช้ระบบ Throttle ป้องกันการสแกนซ้ำซ้อนในเฟรมเดียวกัน (ลดอาการกระตุกตอนคิล)
-function BorderSys.clearKillScreenEffects()
+function BorderSys.sweepPlayerGuiBorders()
+	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pgui then return end
+	for _, top in ipairs(pgui:GetChildren()) do
+		if not BorderSys.isProtectedGameGui(top) then
+			if BorderSys.isScreenBorderGuiObject(top) then
+				BorderSys.lockOutBorderGui(top)
+			else
+				for _, ch in ipairs(top:GetChildren()) do
+					if BorderSys.isScreenBorderGuiObject(ch) then
+						BorderSys.lockOutBorderGui(ch)
+					end
+				end
+			end
+		end
+	end
+end
+
+function BorderSys.clearKillScreenEffects(forceSweep)
 	local now = os.clock()
-	if (now - LastBorderClearTick) < 0.35 then return end
+	if not forceSweep and (now - LastBorderClearTick) < 0.25 then return end
 	LastBorderClearTick = now
 
 	pcall(function()
+		BorderSys.sweepPlayerGuiBorders()
+
 		local containers = { Svc.Lighting }
 		if workspace.CurrentCamera then
 			table.insert(containers, workspace.CurrentCamera)
@@ -799,7 +872,6 @@ function BorderSys.clearKillScreenEffects()
 	end)
 end
 
--- สแกน PlayerGui แค่ครั้งเดียวตอนเริ่มต้น จากนั้นใช้ DescendantAdded ดักจับรายชิ้นแทน
 task.defer(function()
 	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	if pgui then
@@ -1730,17 +1802,11 @@ function VfxSys.upgradeArgValue(val, sid, hitFx, forceHitMode)
 			if val.killed ~= nil then val.killed = false end
 			if val.isFinisher ~= nil then val.isFinisher = false end
 		end
-		if val.killBorder ~= nil then val.killBorder = false end
-		if val.KillBorder ~= nil then val.KillBorder = false end
-		if val.border ~= nil then val.border = false end
-		if val.Border ~= nil then val.border = false end
-		if val.showBorder ~= nil then val.showBorder = false end
-		if val.vignette ~= nil then val.vignette = false end
-		if val.Vignette ~= nil then val.Vignette = false end
-		if val.blur ~= nil then val.blur = false end
-		if val.Blur ~= nil then val.blur = false end
-		if val.flash ~= nil then val.flash = false end
-		if val.Flash ~= nil then val.flash = false end
+		for kField in pairs(val) do
+			if Helper.matchesBorderPattern(tostring(kField)) then
+				val[kField] = false
+			end
+		end
 	end
 	return val
 end
@@ -1761,7 +1827,7 @@ do
 		for k, fn in pairs(mod) do
 			if type(fn) == "function" then
 				local kLow = tostring(k):lower()
-				if kLow:find("border") or kLow:find("vignette") or kLow:find("flash") then
+				if Helper.matchesBorderPattern(kLow) then
 					Helper.neuterClosure(fn)
 					mod[k] = function() end
 				elseif not IgnoredMethodNames[kLow] then
@@ -1789,6 +1855,7 @@ do
 						if skinFilter and not skinFilter(sid, hitFx) then return fn(...) end
 
 						if stampKey then Cache.NativeFiredStamp[stampKey] = os.clock() end
+						if isKill then State.LastKillVfxTime = os.clock() end
 						if n == 0 then return fn() end
 
 						local forceHitMode = (not isInternal) and (role == "hit") and isKill and DeathHitVfxConfig.UseHitVfxOnDeath and (not DeathHitVfxConfig.KeepKillFinisher)
@@ -1796,7 +1863,10 @@ do
 							args[i] = VfxSys.upgradeArgValue(args[i], sid, hitFx, forceHitMode)
 						end
 						local r1, r2 = fn(table.unpack(args, 1, n))
-						BorderSys.clearKillScreenEffects()
+						BorderSys.clearKillScreenEffects(isKill)
+						if isKill then
+							task.delay(0.06, function() BorderSys.clearKillScreenEffects(true) end)
+						end
 						return r1, r2
 					end
 				end
@@ -1898,7 +1968,7 @@ function VfxSys.invokeModuleByRole(mod, roleKeywords, ...)
 	for k, fn in pairs(mod) do
 		if type(fn) == "function" then
 			local low = tostring(k):lower()
-			if not low:find("border") and not low:find("vignette") and not low:find("flash") and not VfxSys.IgnoredMethodNames[low] then
+			if not Helper.matchesBorderPattern(low) and not VfxSys.IgnoredMethodNames[low] then
 				for _, kw in ipairs(roleKeywords) do
 					if low:find(kw) then
 						if pcall(fn, table.unpack(args, 1, argc)) then called = true end
@@ -2137,7 +2207,7 @@ function VfxSys.playHitVFXCore(pos, wType, victimChar)
 	if not nativePlayed then
 		VfxSys.emitServerVfxBurst(pos, skinId, hitFx, false)
 	end
-	BorderSys.clearKillScreenEffects()
+	BorderSys.clearKillScreenEffects(false)
 end
 
 function VfxSys.triggerHitVFX(pos, wType, victimChar)
@@ -2175,7 +2245,7 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 	if not skinId or skinId == "default" then return end
 
 	State.LastKillVfxTime = now
-	BorderSys.clearKillScreenEffects()
+	BorderSys.clearKillScreenEffects(true)
 
 	if DeathHitVfxConfig.UseHitVfxOnDeath then
 		VfxSys.playHitVFXCore(pos, wType, victimChar)
@@ -2283,7 +2353,10 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 		end
 	end
 
-	BorderSys.clearKillScreenEffects()
+	BorderSys.clearKillScreenEffects(true)
+	task.delay(0.08, function()
+		BorderSys.clearKillScreenEffects(true)
+	end)
 end
 
 -- ============================================================================
@@ -2726,7 +2799,10 @@ function NetSys.hookFinisherEvent(remote)
 								return nil
 							end
 							Cache.NativeFiredStamp.finisher = os.clock()
+							State.LastKillVfxTime = os.clock()
 							payload = VfxSys.upgradeArgValue(payload, sid, hitFx, false)
+							task.defer(BorderSys.clearKillScreenEffects, true)
+							task.delay(0.08, function() BorderSys.clearKillScreenEffects(true) end)
 						end
 					end
 					return origFn(cmd, payload, ...)
@@ -2918,7 +2994,7 @@ end
 pcall(function()
 	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
 	if pgui then
-		BorderSys.clearKillScreenEffects()
+		BorderSys.clearKillScreenEffects(true)
 
 		pgui.DescendantAdded:Connect(function(desc)
 			if BorderSys.isScreenBorderGuiObject(desc) then
@@ -4015,7 +4091,6 @@ if Mods.WeaponSkins then
 	end
 end
 
--- ป้องกัน KillFeedSkins ไปย้อมธีมคิลของคนอื่นโดยอัตโนมัติ (ให้ขึ้นธีมคิลเฉพาะตอนเราได้คิล)
 if Mods.KillFeedSkins then
 	if type(Mods.KillFeedSkins.get) == "function" then
 		local origKfGet = Mods.KillFeedSkins.get
@@ -4216,7 +4291,7 @@ function Skin3D.runVfxTest()
 			VfxSys.triggerKillVFX(dummyPart.Position, wType, dummy)
 		end)
 	end
-	Helper.notify("VFX Test [F10]", "เทส Swing -> Death Finisher เรียบร้อย!")
+	Helper.notify("VFX Test [F10]", "เทส Swing -> Death Finisher (ไร้กรอบจอ) เรียบร้อย!")
 end
 
 -- ============================================================================
@@ -5236,4 +5311,4 @@ end
 xpcall(buildStarHubUI, function(err)
 	warn("[STAR HUB UI Error]:", err)
 end)
-Helper.notify("STAR HUB พร้อมใช้งาน", "อัปเดตแก้แลค ลบกรอบจอ & ซิงก์คิลเฉพาะชื่อเราแล้ว!")
+Helper.notify("STAR HUB พร้อมใช้งาน", "อัปเดตตัวบล็อกกรอบจอ 3 ชั้น (ลบขอบจอตอนสังหารแล้ว)")
