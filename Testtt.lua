@@ -1,5 +1,5 @@
 -- STAR HUB | Fixed Combat (ระบบฉีด Inject ไม่แลค - ไม้พลู & มีดปากฉลาม), 3D Skin, Full VFX, Strict KillFeed & ShadowChain Finisher
--- [UPDATED]: แก้บั๊ก ChainRig BulkMoveTo, รองรับชื่อย่อ (...) ใน KillFeed และเปลี่ยนธีมป้ายเฉพาะตอนเราถืออาวุธฆ่าเท่านั้น
+-- [FIXED]: ป้ายธีมคิลขึ้นเฉพาะตอนเราฆ่า + กรอบจอตอนตีตาย + เอฟเฟกต์โซ่ตรวน Shadow Chain ขึ้นครบตั้งแต่คิลแรก
 
 local Svc = {
 	Players = game:GetService("Players"),
@@ -169,7 +169,7 @@ do
 end
 
 -- ============================================================================
--- 0. ตั้งค่าโหมดต่อสู้, Knife Takedown & เอฟเฟกต์ Multi-Kill / Shadow Chain
+-- 0. ตั้งค่าโหมดต่อสู้, Knife Takedown & เอฟเฟกต์สกิน (Kill Border + Shadow Chain)
 -- ============================================================================
 local BatCombatConfig = {
 	HitboxMultiplier = 1.85,
@@ -204,12 +204,10 @@ local KnifeTakedownConfig = {
 }
 
 local DeathHitVfxConfig = {
-	UseHitVfxOnDeath = false,
-	DisableHitVfxOnAlive = false,
-	KeepKillFinisher = true,
-	MultiKillChainEnabled = true,  -- เปิดเอฟเฟกต์โซ่ตรวน+วงเวทย์แดงเมื่อฆ่าครบ 3 ตัวขึ้นไป (หรือถือ Shadow Chain)
-	MultiKillThreshold = 3,        -- จำนวนคิลต่อเนื่องขั้นต่ำ (3 ตัวขึ้นไป)
-	MultiKillWindow = 10.0,        -- ระยะเวลานับคิลต่อเนื่อง (วินาที)
+	UseHitVfxOnDeath = false,      -- เล่น Kill Finisher + กรอบจอเต็มรูปแบบเมื่อฆ่า
+	DisableHitVfxOnAlive = false,  -- เปิด Hit VFX ตอนตีโดนปกติ
+	KeepKillFinisher = true,       -- เปิดเอฟเฟกต์หลังสังหารและโซ่ตรวน Shadow Chain ตั้งแต่คิลแรก
+	EnableKillBorder = true,       -- เปิดเอฟเฟกต์กรอบจอตอนตีตาย (เฉพาะตอนเราฆ่า)
 }
 
 local State = {
@@ -224,9 +222,6 @@ local State = {
 	LastTakedownTime = 0,
 	ComboCount = 0,
 	LastComboTime = 0,
-	KillStreakCount = 0,
-	LastKillStreakTime = 0,
-	LastMultiKillFinisherTime = 0,
 	EquippedSkins = { bat = "default", knife = "default" },
 	FlipState = { bat = false, knife = false },
 	ScaleMultiplier = { bat = 1.0, knife = 1.0 },
@@ -249,9 +244,6 @@ local Cache = {
 	PendingDeathRecords = setmetatable({}, { __mode = "k" }),
 	HitVfxCooldown = setmetatable({}, { __mode = "k" }),
 	KillVfxCooldown = setmetatable({}, { __mode = "k" }),
-	HookedBorderClosures = setmetatable({}, { __mode = "k" }),
-	LockedBorderObjects = setmetatable({}, { __mode = "k" }),
-	WatchedPostEffects = setmetatable({}, { __mode = "k" }),
 	CallerSecurityCache = setmetatable({}, { __mode = "k" }),
 	WrappedCallbacks = setmetatable({}, { __mode = "k" }),
 	ProcessedFeedItems = setmetatable({}, { __mode = "k" }),
@@ -286,7 +278,6 @@ local Mods = {
 	FinisherConfig = nil,
 	ChainRig = nil,
 	ExtraFinisherModules = {},
-	BlockedBorderTextures = {},
 	EmoteCatalog = nil,
 	SaimaiEmoteMenuMod = nil,
 	SaimaiMotorPlayer = nil,
@@ -301,7 +292,6 @@ local Mods = {
 }
 
 local Helper = {}
-local BorderSys = {}
 local SkinReg = {
 	WeaponOrders = {
 		bat = { "default", "firered", "purple", "y2k", "chicken", "stlsaimai", "shadowchain", "hakuro" },
@@ -354,56 +344,8 @@ function Helper.notify(title, text)
 end
 
 -- ============================================================================
--- 1. โหลดโมดูลหลักตามโครงสร้างไฟล์จริงของเกม + ปิดฟังก์ชันกรอบจอสี่เหลี่ยมทั้งหมด
+-- 1. โหลดโมดูลหลักตามโครงสร้างไฟล์จริงของเกม + ปลดล็อกเอฟเฟกต์สกิน & กรอบจอตอนฆ่า
 -- ============================================================================
-function Helper.collectBorderTexturesFromTable(tbl, visited)
-	if type(tbl) ~= "table" then return end
-	visited = visited or {}
-	if visited[tbl] then return end
-	visited[tbl] = true
-
-	for k, v in pairs(tbl) do
-		local kLow = tostring(k):lower()
-		if type(v) == "string" then
-			if kLow:find("border") or kLow:find("vignette") or kLow:find("flash") or kLow:find("overlay") or kLow:find("screenfx") or kLow:find("frame") then
-				Mods.BlockedBorderTextures[v] = true
-				local numId = v:match("(%d+)")
-				if numId then
-					Mods.BlockedBorderTextures["rbxassetid://" .. numId] = true
-				end
-			end
-		elseif type(v) == "table" then
-			Helper.collectBorderTexturesFromTable(v, visited)
-		end
-	end
-end
-
-function Helper.neuterClosure(fn)
-	if type(fn) ~= "function" or not Ext.hookfunction or Cache.HookedBorderClosures[fn] then return end
-	Cache.HookedBorderClosures[fn] = true
-	pcall(function()
-		Ext.hookfunction(fn, Ext.newcclosure(function() end))
-	end)
-end
-
-function Helper.disableBorderModule(mod)
-	if type(mod) ~= "table" then return end
-	for _, resetName in ipairs({ "hide", "stop", "clear", "reset", "destroy" }) do
-		if type(mod[resetName]) == "function" then
-			pcall(mod[resetName])
-		end
-	end
-	for k, fn in pairs(mod) do
-		if type(fn) == "function" then
-			local low = tostring(k):lower()
-			if low ~= "hide" and low ~= "stop" and low ~= "clear" and low ~= "reset" and low ~= "destroy" then
-				Helper.neuterClosure(fn)
-				mod[k] = function() end
-			end
-		end
-	end
-end
-
 function Helper.unlockModuleUpvalues(tbl, visited)
 	if type(tbl) ~= "table" or not Ext.getupvalues or not Ext.setupvalue then return end
 	visited = visited or {}
@@ -414,9 +356,9 @@ function Helper.unlockModuleUpvalues(tbl, visited)
 		if type(v) == "function" then
 			local ok, uvs = pcall(Ext.getupvalues, v)
 			if ok and type(uvs) == "table" then
-				for idx, uv in pairs(uvs) do
+				for _, uv in pairs(uvs) do
 					if type(uv) == "table" then
-						if uv.Attack ~= nil or uv.Hit ~= nil or uv.Kill ~= nil or uv.Passive ~= nil or uv.KillBorder ~= nil or uv.Vignette ~= nil then
+						if uv.Attack ~= nil or uv.Hit ~= nil or uv.Kill ~= nil or uv.Passive ~= nil or uv.KillBorder ~= nil then
 							pcall(function()
 								if uv.Passive ~= nil then uv.Passive = true end
 								if uv.Attack ~= nil then uv.Attack = true end
@@ -424,26 +366,11 @@ function Helper.unlockModuleUpvalues(tbl, visited)
 								if uv.Kill ~= nil then uv.Kill = true end
 								if uv.Audio ~= nil then uv.Audio = true end
 								if uv.Combo ~= nil then uv.Combo = true end
-								if uv.KillBorder ~= nil then uv.KillBorder = false end
-								if uv.Border ~= nil then uv.Border = false end
-								if uv.Vignette ~= nil then uv.Vignette = false end
-								if uv.ScreenBorder ~= nil then uv.ScreenBorder = false end
-								if uv.ScreenFx ~= nil then uv.ScreenFx = false end
-								if uv.Flash ~= nil then uv.Flash = false end
+								if uv.KillBorder ~= nil then uv.KillBorder = DeathHitVfxConfig.EnableKillBorder end
+								if uv.Border ~= nil then uv.Border = DeathHitVfxConfig.EnableKillBorder end
+								if uv.ScreenBorder ~= nil then uv.ScreenBorder = DeathHitVfxConfig.EnableKillBorder end
+								if uv.ScreenFx ~= nil then uv.ScreenFx = DeathHitVfxConfig.EnableKillBorder end
 							end)
-						end
-					elseif type(uv) == "function" and Ext.debuginfo then
-						local src = tostring(Ext.debuginfo(uv, "s") or ""):lower()
-						local fname = tostring(Ext.debuginfo(uv, "n") or ""):lower()
-						if src:find("border") or src:find("vignette") or fname:find("border") or fname:find("vignette") or fname:find("screenfx") then
-							Helper.neuterClosure(uv)
-							pcall(Ext.setupvalue, v, idx, function() end)
-						end
-					elseif typeof(uv) == "Instance" then
-						local low = uv.Name:lower()
-						if low:find("border") or low:find("vignette") or low:find("screenfx") then
-							if uv:IsA("LayerCollector") then uv.Enabled = false end
-							if uv:IsA("GuiObject") then uv.Visible = false end
 						end
 					end
 				end
@@ -471,7 +398,6 @@ pcall(function()
 		or (Mods.Shared and Mods.Shared:FindFirstChild("RainbowUI") and Mods.Shared.RainbowUI:FindFirstChild("SkinHitFx"))
 	if fxMod and fxMod:IsA("ModuleScript") then
 		Mods.SkinHitFx = require(fxMod)
-		Helper.collectBorderTexturesFromTable(Mods.SkinHitFx)
 		if type(Mods.SkinHitFx.startWeaponArcs) == "function" then
 			pcall(Mods.SkinHitFx.startWeaponArcs)
 		end
@@ -480,16 +406,6 @@ pcall(function()
 	local fivemMod = Mods.RainbowUI and Mods.RainbowUI:FindFirstChild("FivemSkinFx")
 	if fivemMod and fivemMod:IsA("ModuleScript") then
 		Mods.FivemSkinFx = require(fivemMod)
-		Helper.collectBorderTexturesFromTable(Mods.FivemSkinFx)
-		for k, fn in pairs(Mods.FivemSkinFx) do
-			if type(fn) == "function" then
-				local low = tostring(k):lower()
-				if low:find("screen") or low:find("border") or low:find("vignette") or low:find("overlay") then
-					Helper.neuterClosure(fn)
-					Mods.FivemSkinFx[k] = function() end
-				end
-			end
-		end
 	end
 
 	local kfSkinsMod = Svc.ReplicatedStorage:FindFirstChild("KillFeedSkins")
@@ -514,7 +430,6 @@ pcall(function()
 			local ok, m = pcall(require, fpMod)
 			if ok and type(m) == "table" then
 				Mods.FinisherPlayer = m
-				Helper.collectBorderTexturesFromTable(m)
 			end
 		end
 
@@ -523,7 +438,6 @@ pcall(function()
 			local ok, m = pcall(require, cfgMod)
 			if ok and type(m) == "table" then
 				Mods.FinisherConfig = m
-				Helper.collectBorderTexturesFromTable(m)
 			end
 		end
 
@@ -540,7 +454,6 @@ pcall(function()
 				local ok, m = pcall(require, desc)
 				if ok and type(m) == "table" then
 					table.insert(Mods.ExtraFinisherModules, m)
-					Helper.collectBorderTexturesFromTable(m)
 				end
 			end
 		end
@@ -589,7 +502,6 @@ pcall(function()
 		local cfgMod = Mods.HakuroRoot:FindFirstChild("Config") and Mods.HakuroRoot.Config:FindFirstChild("VFXConfig")
 		if cfgMod and cfgMod:IsA("ModuleScript") then
 			Mods.HakuroConfig = require(cfgMod)
-			Helper.collectBorderTexturesFromTable(Mods.HakuroConfig)
 			if type(Mods.HakuroConfig) == "table" and type(Mods.HakuroConfig.Enabled) == "table" then
 				Mods.HakuroConfig.Enabled.Passive = true
 				Mods.HakuroConfig.Enabled.Attack = true
@@ -597,13 +509,7 @@ pcall(function()
 				Mods.HakuroConfig.Enabled.Kill = true
 				Mods.HakuroConfig.Enabled.Audio = true
 				if Mods.HakuroConfig.Enabled.Combo ~= nil then Mods.HakuroConfig.Enabled.Combo = true end
-				Mods.HakuroConfig.Enabled.KillBorder = false
-				for k in pairs(Mods.HakuroConfig.Enabled) do
-					local low = tostring(k):lower()
-					if low:find("border") or low:find("vignette") or low:find("flash") then
-						Mods.HakuroConfig.Enabled[k] = false
-					end
-				end
+				Mods.HakuroConfig.Enabled.KillBorder = DeathHitVfxConfig.EnableKillBorder
 			end
 		end
 
@@ -635,32 +541,13 @@ pcall(function()
 				local ok, mod = pcall(require, cur)
 				if ok and type(mod) == "table" then
 					Mods.HakuroModules[key] = mod
-					if key == "KillBorder" then
-						Helper.disableBorderModule(mod)
-					else
-						Helper.unlockModuleUpvalues(mod)
-						if not seenModTable[mod] then
-							seenModTable[mod] = true
-							table.insert(Mods.UniqueHakuroModules, mod)
-						end
-						if type(mod.preload) == "function" then pcall(mod.preload) end
-						if type(mod.start) == "function" then pcall(mod.start) end
+					Helper.unlockModuleUpvalues(mod)
+					if not seenModTable[mod] then
+						seenModTable[mod] = true
+						table.insert(Mods.UniqueHakuroModules, mod)
 					end
-				end
-			end
-		end
-
-		local uiFolder = Mods.HakuroRoot:FindFirstChild("UI")
-		if uiFolder then
-			for _, child in ipairs(uiFolder:GetDescendants()) do
-				if child:IsA("ModuleScript") then
-					local low = child.Name:lower()
-					if low:find("border") or low:find("vignette") or low:find("flash") then
-						local ok, uiMod = pcall(require, child)
-						if ok and type(uiMod) == "table" then
-							Helper.disableBorderModule(uiMod)
-						end
-					end
+					if type(mod.preload) == "function" then pcall(mod.preload) end
+					if type(mod.start) == "function" then pcall(mod.start) end
 				end
 			end
 		end
@@ -675,200 +562,7 @@ for _, m in ipairs(Mods.ExtraFinisherModules) do
 end
 
 -- ============================================================================
--- 2. บล็อกกรอบจอสี่เหลี่ยม (SaimaiSkinScreenFx / KillBorder) + ล้าง Blur ค้าง
--- ============================================================================
-local BlockedScreenGuiNames = {
-	saimaiskinscreenfx = true,
-	skinscreenfx = true,
-	killborder = true,
-	hakurokillborder = true,
-	hakuroborder = true,
-	screenborder = true,
-	killvignette = true,
-	hitvignette = true,
-	bloodvignette = true,
-	killflash = true,
-	screenflash = true,
-}
-
-function BorderSys.isProtectedGameGui(inst)
-	if Cache.CustomInstances[inst] then return true end
-	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	local saimaiGui = pgui and pgui:FindFirstChild("SaimaiUI")
-	if saimaiGui and (inst == saimaiGui or inst:IsDescendantOf(saimaiGui)) then
-		return true
-	end
-	local low = inst.Name:lower()
-	if low:find("hud") or low:find("hotbar") or low:find("inventory")
-		or low:find("menu") or low:find("feed") or low:find("chat") or low:find("notify")
-		or low:find("health") or low:find("status") or low:find("topbar") or low:find("emote") then
-		return true
-	end
-	return false
-end
-
-function BorderSys.isScreenBorderGuiObject(inst)
-	if typeof(inst) ~= "Instance" then return false end
-	if BorderSys.isProtectedGameGui(inst) then return false end
-
-	local low = inst.Name:lower()
-	if BlockedScreenGuiNames[low] then
-		return true
-	end
-
-	if inst:IsA("LayerCollector") then
-		if low:find("skinscreen") or low:find("killborder") or low:find("vignette") or low:find("hakuroborder") then
-			return true
-		end
-		return false
-	end
-
-	if not inst:IsA("GuiObject") then return false end
-	local parentLow = inst.Parent and inst.Parent.Name:lower() or ""
-
-	if BlockedScreenGuiNames[parentLow]
-		or low:find("killborder") or low:find("hakuroborder") or low:find("screenborder")
-		or low:find("killvignette") or low:find("hitvignette") or low:find("bloodvignette")
-		or low:find("vignette") or low:find("killflash") or low:find("screenflash")
-		or low:find("skinscreen") or parentLow:find("killborder") or parentLow:find("vignette") then
-		return true
-	end
-
-	if (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) and inst.Image ~= "" then
-		if Mods.BlockedBorderTextures[inst.Image] then
-			return true
-		end
-	end
-
-	return false
-end
-
-function BorderSys.lockOutBorderGui(inst)
-	if not inst or not inst.Parent then return end
-	if inst:IsA("LayerCollector") then
-		inst.Enabled = false
-		if not Cache.LockedBorderObjects[inst] then
-			Cache.LockedBorderObjects[inst] = true
-			inst:GetPropertyChangedSignal("Enabled"):Connect(function()
-				if inst.Enabled then inst.Enabled = false end
-			end)
-		end
-		return
-	end
-
-	if inst:IsA("GuiObject") then
-		inst.Visible = false
-		if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-			inst.ImageTransparency = 1
-		end
-		if not Cache.LockedBorderObjects[inst] then
-			Cache.LockedBorderObjects[inst] = true
-			inst:GetPropertyChangedSignal("Visible"):Connect(function()
-				if inst.Visible then inst.Visible = false end
-			end)
-		end
-	end
-end
-
-function BorderSys.isKillPostEffect(eff)
-	if not eff or not eff.Parent then return false end
-	local low = eff.Name:lower()
-	if low:find("kill") or low:find("hit") or low:find("finisher") or low:find("hakuro") or low:find("blood") or low:find("damage") or low:find("fx") then
-		return true
-	end
-	return (os.clock() - State.LastKillVfxTime) <= 2.2
-end
-
-function BorderSys.watchPostEffect(eff)
-	if not eff or Cache.WatchedPostEffects[eff] then return end
-	if not (eff:IsA("BlurEffect") or eff:IsA("ColorCorrectionEffect")) then return end
-	Cache.WatchedPostEffects[eff] = true
-
-	local function suppressIfKill()
-		if BorderSys.isKillPostEffect(eff) then
-			eff.Enabled = false
-			if eff:IsA("BlurEffect") then eff.Size = 0 end
-		end
-	end
-
-	suppressIfKill()
-	eff:GetPropertyChangedSignal("Enabled"):Connect(function()
-		if eff.Enabled then suppressIfKill() end
-	end)
-	if eff:IsA("BlurEffect") then
-		eff:GetPropertyChangedSignal("Size"):Connect(function()
-			if eff.Size > 0 then suppressIfKill() end
-		end)
-	end
-end
-
-function BorderSys.clearKillScreenEffects()
-	pcall(function()
-		local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-		if pgui then
-			for _, child in ipairs(pgui:GetChildren()) do
-				if BorderSys.isScreenBorderGuiObject(child) then
-					BorderSys.lockOutBorderGui(child)
-				end
-			end
-		end
-
-		local containers = { Svc.Lighting }
-		if workspace.CurrentCamera then
-			table.insert(containers, workspace.CurrentCamera)
-		end
-		for _, root in ipairs(containers) do
-			for _, child in ipairs(root:GetChildren()) do
-				if child:IsA("BlurEffect") or child:IsA("ColorCorrectionEffect") then
-					BorderSys.watchPostEffect(child)
-					if BorderSys.isKillPostEffect(child) then
-						child.Enabled = false
-						if child:IsA("BlurEffect") then child.Size = 0 end
-					end
-				end
-			end
-		end
-	end)
-end
-
-for _, child in ipairs(Svc.Lighting:GetChildren()) do
-	BorderSys.watchPostEffect(child)
-end
-Svc.Lighting.ChildAdded:Connect(function(child)
-	BorderSys.watchPostEffect(child)
-	if (os.clock() - State.LastKillVfxTime) <= 2.2 and (child:IsA("ColorCorrectionEffect") or child:IsA("BlurEffect")) then
-		child.Enabled = false
-		if child:IsA("BlurEffect") then child.Size = 0 end
-		task.defer(function()
-			if child and child.Parent then child:Destroy() end
-		end)
-	end
-end)
-
-function BorderSys.hookCameraEffects(cam)
-	if not cam then return end
-	for _, child in ipairs(cam:GetChildren()) do
-		BorderSys.watchPostEffect(child)
-	end
-	cam.ChildAdded:Connect(function(child)
-		BorderSys.watchPostEffect(child)
-		if (os.clock() - State.LastKillVfxTime) <= 2.2 and (child:IsA("ColorCorrectionEffect") or child:IsA("BlurEffect")) then
-			child.Enabled = false
-			if child:IsA("BlurEffect") then child.Size = 0 end
-			task.defer(function()
-				if child and child.Parent then child:Destroy() end
-			end)
-		end
-	end)
-end
-
-if workspace.CurrentCamera then BorderSys.hookCameraEffects(workspace.CurrentCamera) end
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-	if workspace.CurrentCamera then BorderSys.hookCameraEffects(workspace.CurrentCamera) end
-end)
-
--- ============================================================================
--- 3. Dynamic Skin Registry + O(1) Cached ClientGuard Detector + ตัวเช็กชื่อผู้เล่น
+-- 2. Dynamic Skin Registry + O(1) Cached ClientGuard Detector + ตัวเช็กชื่อผู้เล่น
 -- ============================================================================
 if Mods.WeaponSkins and type(Mods.WeaponSkins.Weapons) == "table" then
 	for wType, wData in pairs(Mods.WeaponSkins.Weapons) do
@@ -1011,18 +705,7 @@ function Helper.findPlayerMatchInText(cleanText, plr)
 	local s1 = Helper.findExactTokenPos(cleanText, plr.Name)
 	local s2 = (plr.DisplayName ~= "" and plr.DisplayName ~= plr.Name) and Helper.findExactTokenPos(cleanText, plr.DisplayName) or nil
 	if s1 and s2 then return math.min(s1, s2) end
-	if s1 or s2 then return s1 or s2 end
-
-	-- รองรับกรณีชื่อยาวเกินกรอบป้าย KillFeed แล้วถูกตัดเป็น "..." เช่น "TECHSUDRAWS..."
-	local prefix = cleanText:match("([%w_]+)%s*%.%.%.$") or cleanText:match("^%s*([%w_]+)%.%.%.")
-	if prefix and #prefix >= 4 then
-		if plr.Name:sub(1, #prefix) == prefix or plr.DisplayName:sub(1, #prefix) == prefix then
-			local pos = cleanText:find(Helper.escapeLuaPattern(prefix), 1, true)
-			if pos then return pos end
-		end
-	end
-
-	return nil
+	return s1 or s2
 end
 
 function Helper.isLocalPlayerIdentity(val)
@@ -1612,7 +1295,7 @@ function TakedownSys.canTriggerWithLoadout()
 end
 
 -- ============================================================================
--- 4. ตัวคัดกรองฝั่งคนตี vs คนโดนตี + หุ้มโมดูล VFX & CursedChainFinisher
+-- 4. ตัวคัดกรองฝั่งคนตี vs คนโดนตี + หุ้มโมดูล VFX & กรอบจอ (เฉพาะตอนเราฆ่า)
 -- ============================================================================
 do
 	local ExplicitAttackerFields = {
@@ -1769,7 +1452,8 @@ function VfxSys.isKillPayload(args, n)
 	return false
 end
 
-function VfxSys.upgradeArgValue(val, sid, hitFx, forceHitMode)
+function VfxSys.upgradeArgValue(val, sid, hitFx, forceHitMode, isKill)
+	local allowBorder = (isKill == true) and DeathHitVfxConfig.EnableKillBorder
 	if val == "default" then
 		return sid
 	elseif forceHitMode and val == true then
@@ -1790,16 +1474,15 @@ function VfxSys.upgradeArgValue(val, sid, hitFx, forceHitMode)
 			if val.kill ~= nil then val.kill = false end
 			if val.killed ~= nil then val.killed = false end
 			if val.isFinisher ~= nil then val.isFinisher = false end
+		elseif isKill then
+			if val.isKill ~= nil then val.isKill = true end
+			if val.kill ~= nil then val.kill = true end
 		end
-		if val.killBorder ~= nil then val.killBorder = false end
-		if val.KillBorder ~= nil then val.KillBorder = false end
-		if val.showBorder ~= nil then val.showBorder = false end
-		if val.screenFx ~= nil then val.screenFx = false end
-		if val.ScreenFx ~= nil then val.ScreenFx = false end
-		if val.vignette ~= nil then val.vignette = false end
-		if val.Vignette ~= nil then val.Vignette = false end
-		if val.blur ~= nil then val.blur = false end
-		if val.Blur ~= nil then val.blur = false end
+		if val.killBorder ~= nil then val.killBorder = allowBorder end
+		if val.KillBorder ~= nil then val.KillBorder = allowBorder end
+		if val.showBorder ~= nil then val.showBorder = allowBorder end
+		if val.screenFx ~= nil then val.screenFx = allowBorder end
+		if val.ScreenFx ~= nil then val.ScreenFx = allowBorder end
 	end
 	return val
 end
@@ -1820,10 +1503,7 @@ do
 		for k, fn in pairs(mod) do
 			if type(fn) == "function" then
 				local kLow = tostring(k):lower()
-				if kLow:find("border") or kLow:find("vignette") or kLow:find("screenfx") then
-					Helper.neuterClosure(fn)
-					mod[k] = function() end
-				elseif not IgnoredMethodNames[kLow] then
+				if not IgnoredMethodNames[kLow] then
 					mod[k] = function(...)
 						local n = select("#", ...)
 						local args = { ... }
@@ -1843,6 +1523,9 @@ do
 						if not isInternal and role == "kill" and DeathHitVfxConfig.UseHitVfxOnDeath and not DeathHitVfxConfig.KeepKillFinisher then
 							return fn(...)
 						end
+						if (kLow:find("border") or kLow:find("screenfx")) and (not DeathHitVfxConfig.EnableKillBorder or not isKill) then
+							return
+						end
 
 						local wType = Helper.getActiveWeaponType()
 						local sid = State.EquippedSkins[wType]
@@ -1855,11 +1538,9 @@ do
 
 						local forceHitMode = (not isInternal) and (role == "hit") and isKill and DeathHitVfxConfig.UseHitVfxOnDeath and (not DeathHitVfxConfig.KeepKillFinisher)
 						for i = 1, n do
-							args[i] = VfxSys.upgradeArgValue(args[i], sid or "shadowchain", hitFx, forceHitMode)
+							args[i] = VfxSys.upgradeArgValue(args[i], sid or "shadowchain", hitFx, forceHitMode, isKill)
 						end
-						local r1, r2 = fn(table.unpack(args, 1, n))
-						BorderSys.clearKillScreenEffects()
-						return r1, r2
+						return fn(table.unpack(args, 1, n))
 					end
 				end
 			end
@@ -1875,13 +1556,14 @@ VfxSys.wrapModuleFunctions(Mods.HakuroModules.Combo, "impact", Helper.isHakuroSk
 VfxSys.wrapModuleFunctions(Mods.HakuroModules.WeaponAudio, "audio", Helper.isHakuroSkin, "swing")
 VfxSys.wrapModuleFunctions(Mods.HakuroModules.CombatAudio, "audio", Helper.isHakuroSkin, "hit")
 VfxSys.wrapModuleFunctions(Mods.HakuroModules.KillAudio, "audio", Helper.isHakuroSkin, "kill")
+VfxSys.wrapModuleFunctions(Mods.HakuroModules.KillBorder, nil, Helper.isHakuroSkin, "kill")
 VfxSys.wrapModuleFunctions(Mods.FinisherPlayer, "finisher", Helper.isChainFinisherSkin, "kill")
 for _, m in ipairs(Mods.ExtraFinisherModules) do
 	VfxSys.wrapModuleFunctions(m, "finisher", Helper.isChainFinisherSkin, "kill")
 end
 
 -- ============================================================================
--- 5. สแกนเทมเพลต VFX/Sound + สร้างเอฟเฟกต์โซ่ตรวน+วงเวทย์แดง (CursedChainFinisher)
+-- 5. สแกนเทมเพลต VFX/Sound + เอฟเฟกต์กรอบจอตอนฆ่า + โซ่ตรวน Shadow Chain ของแท้
 -- ============================================================================
 function VfxSys.hasVisualVfx(inst)
 	if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail") or inst:IsA("Light") then return true end
@@ -1984,7 +1666,7 @@ function VfxSys.invokeModuleByRole(mod, roleKeywords, ...)
 	for k, fn in pairs(mod) do
 		if type(fn) == "function" then
 			local low = tostring(k):lower()
-			if not low:find("border") and not low:find("vignette") and not low:find("screenfx") and not VfxSys.IgnoredMethodNames[low] then
+			if not VfxSys.IgnoredMethodNames[low] then
 				for _, kw in ipairs(roleKeywords) do
 					if low:find(kw) then
 						if pcall(fn, table.unpack(args, 1, argc)) then called = true end
@@ -2009,6 +1691,36 @@ do
 		shadowchain = { Color3.fromRGB(235, 35, 55), Color3.fromRGB(145, 25, 45) },
 		fm_cursedchain = { Color3.fromRGB(235, 35, 55), Color3.fromRGB(145, 25, 45) },
 	}
+
+	function VfxSys.triggerKillScreenFlash(skinId, hitFx)
+		if not DeathHitVfxConfig.EnableKillBorder then return end
+		local cols = SkinColorPalettes[skinId] or (hitFx and SkinColorPalettes[tostring(hitFx):lower()]) or { Color3.fromRGB(235, 35, 55), Color3.fromRGB(145, 25, 45) }
+
+		pcall(function()
+			local cc = Instance.new("ColorCorrectionEffect")
+			cc.Name = "StarKillScreenFlash"
+			cc.TintColor = Color3.fromRGB(
+				math.floor(205 + cols[1].R * 50),
+				math.floor(205 + cols[1].G * 50),
+				math.floor(205 + cols[1].B * 50)
+			)
+			cc.Contrast = 0.16
+			cc.Saturation = 0.22
+			cc.Parent = Svc.Lighting
+			Cache.CustomInstances[cc] = true
+
+			local tw = Svc.TweenService:Create(cc, TweenInfo.new(0.42, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				TintColor = Color3.new(1, 1, 1),
+				Contrast = 0,
+				Saturation = 0,
+			})
+			tw:Play()
+			tw.Completed:Connect(function()
+				if cc and cc.Parent then cc:Destroy() end
+			end)
+			Svc.Debris:AddItem(cc, 0.5)
+		end)
+	end
 
 	function VfxSys.emitServerVfxBurst(pos, skinId, hitFx, isKill)
 		local holder = Instance.new("Part")
@@ -2099,258 +1811,8 @@ do
 	end
 end
 
--- เอฟเฟกต์โซ่ตรวน + วงเวทย์แดงพวยพุ่งจากพื้น (รองรับ ChainRig 3D ของตัวเกม + วงเวทย์พื้น/Beam)
-function VfxSys.spawnCustomChainRingEffect(pos, victimChar)
-	local groundPos = pos - Vector3.new(0, 2.7, 0)
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	if LocalPlayer.Character then
-		rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
-	end
-	local ray = workspace:Raycast(pos + Vector3.new(0, 2, 0), Vector3.new(0, -12, 0), rayParams)
-	if ray then
-		groundPos = ray.Position + Vector3.new(0, 0.06, 0)
-	end
-
-	local root = Instance.new("Part")
-	root.Name = "SaimaiCursedChainFinisherFx"
-	root.Size = Vector3.new(0.2, 0.2, 0.2)
-	root.CFrame = CFrame.new(groundPos)
-	root.Anchored = true
-	root.CanCollide = false
-	root.CanTouch = false
-	root.CanQuery = false
-	root.Transparency = 1
-	root.Parent = workspace
-	Cache.CustomInstances[root] = true
-
-	local crimson = Color3.fromRGB(235, 30, 50)
-	local darkRed = Color3.fromRGB(135, 12, 24)
-	local brightGoldRed = Color3.fromRGB(255, 110, 90)
-
-	local light = Instance.new("PointLight")
-	light.Color = crimson
-	light.Brightness = 6
-	light.Range = 22
-	light.Parent = root
-
-	-- 1) วงเวทย์สีแดงบนพื้น (2 ชั้นหมุนสวนทางกัน)
-	local ringOuter = Instance.new("Part")
-	ringOuter.Name = "MagicCircleOuter"
-	ringOuter.Size = Vector3.new(11.5, 0.06, 11.5)
-	ringOuter.CFrame = CFrame.new(groundPos)
-	ringOuter.Anchored = true
-	ringOuter.CanCollide = false
-	ringOuter.CanTouch = false
-	ringOuter.CanQuery = false
-	ringOuter.Transparency = 1
-	ringOuter.Parent = root
-
-	local decal1 = Instance.new("Decal")
-	decal1.Face = Enum.NormalId.Top
-	decal1.Texture = (Mods.FinisherConfig and Mods.FinisherConfig.CircleTexture) or "rbxassetid://6023426926"
-	decal1.Color3 = crimson
-	decal1.Transparency = 0.05
-	decal1.Parent = ringOuter
-
-	local ringInner = Instance.new("Part")
-	ringInner.Name = "MagicCircleInner"
-	ringInner.Size = Vector3.new(7.2, 0.08, 7.2)
-	ringInner.CFrame = CFrame.new(groundPos + Vector3.new(0, 0.02, 0))
-	ringInner.Anchored = true
-	ringInner.CanCollide = false
-	ringInner.CanTouch = false
-	ringInner.CanQuery = false
-	ringInner.Transparency = 1
-	ringInner.Parent = root
-
-	local decal2 = Instance.new("Decal")
-	decal2.Face = Enum.NormalId.Top
-	decal2.Texture = "rbxassetid://6023426926"
-	decal2.Color3 = brightGoldRed
-	decal2.Transparency = 0.1
-	decal2.Parent = ringInner
-
-	-- 2) เสาแสง + ละอองไฟสีแดงพวยพุ่งจากพื้น
-	local pillarAtt = Instance.new("Attachment")
-	pillarAtt.Position = Vector3.new(0, 0.2, 0)
-	pillarAtt.Parent = root
-
-	local burstPe = Instance.new("ParticleEmitter")
-	burstPe.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	burstPe.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, brightGoldRed),
-		ColorSequenceKeypoint.new(0.45, crimson),
-		ColorSequenceKeypoint.new(1, darkRed),
-	})
-	burstPe.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.85),
-		NumberSequenceKeypoint.new(0.6, 0.45),
-		NumberSequenceKeypoint.new(1, 0),
-	})
-	burstPe.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.7, 0.2),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	burstPe.Lifetime = NumberRange.new(0.7, 1.35)
-	burstPe.Speed = NumberRange.new(10, 22)
-	burstPe.EmissionDirection = Enum.NormalId.Top
-	burstPe.SpreadAngle = Vector2.new(28, 28)
-	burstPe.LightEmission = 1
-	burstPe.Rate = 0
-	burstPe.Parent = pillarAtt
-	burstPe:Emit(48)
-
-	-- 3) โซ่ตรวน 3D ของตัวเกม (ChainRig + BulkMoveTo) กรณีโหลดโมดูลครบ
-	local rigChains = {}
-	if type(Mods.ChainRig) == "table" and type(Mods.ChainRig.newKit) == "function" and type(Mods.ChainRig.newChain) == "function" then
-		pcall(function()
-			local rigFolder = Instance.new("Folder")
-			rigFolder.Name = "ChainRig3D"
-			rigFolder.Parent = root
-			local kit = Mods.ChainRig.newKit(Mods.FinisherConfig or {}, 1, Mods.FinisherRoot or root)
-			local targetPart = victimChar and (victimChar:FindFirstChild("HumanoidRootPart") or victimChar:FindFirstChildWhichIsA("BasePart"))
-			for i = 1, 4 do
-				local angle = (math.pi * 2 / 4) * i
-				local anchorPt = groundPos + Vector3.new(math.cos(angle) * 5.2, 0, math.sin(angle) * 5.2)
-				local ch = Mods.ChainRig.newChain(kit, rigFolder, {
-					anchor = anchorPt,
-					getAttach = function()
-						if targetPart and targetPart.Parent then
-							return targetPart.CFrame
-						end
-						return CFrame.new(groundPos + Vector3.new(0, 3.2, 0))
-					end,
-					finalLen = 9,
-					maxLinks = 24,
-					wrapLinks = 10,
-					wrapRadius = 1.6,
-					phase = i,
-				})
-				if ch then table.insert(rigChains, ch) end
-			end
-		end)
-	end
-
-	-- 4) โซ่ตรวน Beam 5 เส้นพุ่งขึ้นจากวงเวทย์ล้อมเป้าหมาย
-	local chainTargets = {}
-	local chainAngles = { 0, 72, 144, 216, 288 }
-	for idx, deg in ipairs(chainAngles) do
-		local rad = math.rad(deg)
-		local radius = 4.6
-		local startPt = groundPos + Vector3.new(math.cos(rad) * radius, 0, math.sin(rad) * radius)
-		local endPt = groundPos + Vector3.new(math.cos(rad + 0.45) * 1.1, 7.2 + (idx % 2) * 1.4, math.sin(rad + 0.45) * 1.1)
-
-		local a0 = Instance.new("Attachment")
-		a0.WorldPosition = startPt
-		a0.Parent = root
-
-		local a1 = Instance.new("Attachment")
-		a1.WorldPosition = startPt + Vector3.new(0, 0.3, 0)
-		a1.Parent = root
-
-		local beam = Instance.new("Beam")
-		beam.Attachment0 = a0
-		beam.Attachment1 = a1
-		beam.Texture = (Mods.FinisherConfig and Mods.FinisherConfig.ChainTexture) or "rbxassetid://446111271"
-		beam.TextureMode = Enum.TextureMode.Wrap
-		beam.TextureLength = 2.2
-		beam.TextureSpeed = 1.5
-		beam.Color = ColorSequence.new(Color3.fromRGB(35, 10, 15), crimson)
-		beam.Width0 = 0.85
-		beam.Width1 = 0.65
-		beam.LightEmission = 0.85
-		beam.FaceCamera = true
-		beam.Transparency = NumberSequence.new(0)
-		beam.Parent = root
-
-		table.insert(chainTargets, { att = a1, beam = beam, goalPos = endPt })
-	end
-
-	-- เสียงโซ่ตรวน + ระเบิดพลัง
-	local sndList = VfxSys.ServerSoundTemplates["shadowchain"] or VfxSys.ServerSoundTemplates["fm_cursedchain"]
-	if sndList and #sndList > 0 then
-		for i = 1, math.min(#sndList, 2) do
-			local s = sndList[i]:Clone()
-			s.Volume = math.max(s.Volume, 1.0)
-			s.Parent = root
-			s:Play()
-		end
-	end
-
-	-- อนิเมชันโซ่พุ่งขึ้น + วงเวทย์หมุน + BulkMoveTo โซ่ 3D + ค่อยๆ จางหาย
-	task.spawn(function()
-		local t0 = os.clock()
-		local lastStep = t0
-		local duration = 1.65
-		local rng = Random.new()
-
-		while root and root.Parent do
-			local now = os.clock()
-			local dt = math.max(1 / 120, now - lastStep)
-			lastStep = now
-
-			local elapsed = now - t0
-			if elapsed >= duration then break end
-			local alpha = elapsed / duration
-			local extend = math.min(1, alpha / 0.22)
-			local easeOut = 1 - (1 - extend) ^ 3
-
-			ringOuter.CFrame = CFrame.new(groundPos) * CFrame.Angles(0, elapsed * 1.8, 0)
-			ringInner.CFrame = CFrame.new(groundPos + Vector3.new(0, 0.02, 0)) * CFrame.Angles(0, -elapsed * 2.8, 0)
-
-			for _, ch in ipairs(chainTargets) do
-				ch.att.WorldPosition = ch.att.WorldPosition:Lerp(ch.goalPos, easeOut)
-			end
-
-			if #rigChains > 0 then
-				local partsList = {}
-				local cframesList = {}
-				if elapsed < 1.15 then
-					local prog = math.clamp(elapsed / 0.32, 0, 1)
-					for _, c in ipairs(rigChains) do
-						c.extend = prog
-						c.w = prog
-						c.wrapAlpha = 1 - prog
-						c.wrapSpin = elapsed * 6
-						pcall(c.update, c, elapsed, partsList, cframesList)
-					end
-				else
-					local fadeProg = (elapsed - 1.15) / 0.50
-					for _, c in ipairs(rigChains) do
-						if not c.exploding and type(c.explode) == "function" then
-							pcall(c.explode, c, groundPos + Vector3.new(0, 3, 0), rng)
-						end
-						if type(c.updateDebris) == "function" then
-							pcall(c.updateDebris, c, dt, fadeProg, partsList, cframesList)
-						end
-					end
-				end
-				if #partsList > 0 then
-					pcall(workspace.BulkMoveTo, workspace, partsList, cframesList, Enum.BulkMoveMode.FireCFrameChanged)
-				end
-			end
-
-			if alpha > 0.65 then
-				local fade = (alpha - 0.65) / 0.35
-				decal1.Transparency = math.min(1, 0.05 + fade * 0.95)
-				decal2.Transparency = math.min(1, 0.1 + fade * 0.9)
-				light.Brightness = 6 * (1 - fade)
-				for _, ch in ipairs(chainTargets) do
-					ch.beam.Transparency = NumberSequence.new(math.min(1, fade))
-				end
-			end
-
-			Svc.RunService.Heartbeat:Wait()
-		end
-		if root and root.Parent then root:Destroy() end
-	end)
-
-	Svc.Debris:AddItem(root, 2.0)
-end
-
-function VfxSys.playCursedChainFinisher(pos, victimChar, isMultiKillBonus)
+-- เรียกใช้เอฟเฟกต์โซ่ตรวน Shadow Chain (CursedChainFinisher) ของตัวเกมโดยตรงครบทุกโมดูล
+function VfxSys.playCursedChainFinisher(pos, victimChar)
 	local char = LocalPlayer.Character
 	local victimPlayer = victimChar and Svc.Players:GetPlayerFromCharacter(victimChar) or nil
 	local played = false
@@ -2376,17 +1838,32 @@ function VfxSys.playCursedChainFinisher(pos, victimChar, isMultiKillBonus)
 		hitFx = "fm_cursedchain",
 		isMine = true,
 		isKill = true,
-		multiKill = isMultiKillBonus == true,
-		killBorder = false,
-		showBorder = false,
-		border = false,
-		screenFx = false,
-		vignette = false,
-		blur = false,
+		killBorder = DeathHitVfxConfig.EnableKillBorder,
+		showBorder = DeathHitVfxConfig.EnableKillBorder,
+		border = DeathHitVfxConfig.EnableKillBorder,
+		screenFx = DeathHitVfxConfig.EnableKillBorder,
 	}
 
 	State.InternalVfxDepth += 1
 
+	-- 1) เรียกผ่าน SkinHitFx และ FivemSkinFx โดยส่ง isKill = true (เพื่อให้ตัวเกมรันระบบ Finisher เต็มรูปแบบ)
+	if Mods.SkinHitFx then
+		if type(Mods.SkinHitFx.play) == "function" then
+			played = pcall(Mods.SkinHitFx.play, "fm_cursedchain", pos, true, victimChar) or played
+		else
+			played = VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "play", "kill", "finisher" }, "fm_cursedchain", pos, true, victimChar) or played
+		end
+	end
+
+	if Mods.FivemSkinFx then
+		if type(Mods.FivemSkinFx.play) == "function" then
+			played = pcall(Mods.FivemSkinFx.play, "fm_cursedchain", pos, true, victimChar) or played
+		else
+			played = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "play", "kill", "finisher", "spawn" }, "fm_cursedchain", pos, true, victimChar) or played
+		end
+	end
+
+	-- 2) เรียก CursedChainFinisher.FinisherPlayer ของตัวเกมโดยตรง
 	if Mods.FinisherPlayer then
 		if type(Mods.FinisherPlayer.play) == "function" then
 			played = pcall(Mods.FinisherPlayer.play, finData) or played
@@ -2402,20 +1879,8 @@ function VfxSys.playCursedChainFinisher(pos, victimChar, isMultiKillBonus)
 		played = VfxSys.invokeModuleByRole(m, { "play", "start", "trigger", "spawn" }, finData) or played
 	end
 
-	if Mods.FivemSkinFx then
-		if type(Mods.FivemSkinFx.play) == "function" then
-			played = pcall(Mods.FivemSkinFx.play, "fm_cursedchain", pos, true, false) or played
-		else
-			played = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "play", "kill", "finisher", "spawn" }, "fm_cursedchain", pos, true, false) or played
-		end
-	end
-
 	State.InternalVfxDepth -= 1
-
-	-- สร้างเอฟเฟกต์โซ่ตรวน 3D (ChainRig) + วงเวทย์แดงพวยพุ่งจากพื้นทันที
-	VfxSys.spawnCustomChainRingEffect(pos, victimChar)
-	BorderSys.clearKillScreenEffects()
-	return true
+	return played
 end
 
 function VfxSys.triggerSwingVFX(wType)
@@ -2501,8 +1966,6 @@ function VfxSys.playHitVFXCore(pos, wType, victimChar)
 			weaponType = wType,
 			killBorder = false,
 			screenFx = false,
-			vignette = false,
-			blur = false,
 		}
 		if Mods.HakuroModules.Impact then
 			if type(Mods.HakuroModules.Impact.play) == "function" then
@@ -2529,9 +1992,9 @@ function VfxSys.playHitVFXCore(pos, wType, victimChar)
 		end
 		if Mods.FivemSkinFx and Helper.isFivemSkin(skinId, hitFx) then
 			if type(Mods.FivemSkinFx.play) == "function" then
-				nativePlayed = pcall(Mods.FivemSkinFx.play, hitFx, pos, false, false) or nativePlayed
+				nativePlayed = pcall(Mods.FivemSkinFx.play, hitFx, pos, false, victimChar) or nativePlayed
 			else
-				nativePlayed = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "hit", "impact", "play", "spawn", "trigger" }, hitFx, pos, false, false) or nativePlayed
+				nativePlayed = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "hit", "impact", "play", "spawn", "trigger" }, hitFx, pos, false, victimChar) or nativePlayed
 			end
 		end
 	end
@@ -2541,7 +2004,6 @@ function VfxSys.playHitVFXCore(pos, wType, victimChar)
 	if not nativePlayed then
 		VfxSys.emitServerVfxBurst(pos, skinId, hitFx, false)
 	end
-	BorderSys.clearKillScreenEffects()
 end
 
 function VfxSys.triggerHitVFX(pos, wType, victimChar)
@@ -2552,7 +2014,7 @@ function VfxSys.triggerHitVFX(pos, wType, victimChar)
 	VfxSys.playHitVFXCore(pos, wType, victimChar)
 end
 
--- ระบบเอฟเฟกต์หลังสังหาร (Death / Kill VFX) + เอฟเฟกต์โซ่ตรวน Shadow Chain & Multi-Kill 3+ / ACE
+-- ระบบเอฟเฟกต์หลังสังหาร (Death / Kill VFX) + กรอบจอตอนฆ่า + โซ่ตรวน Shadow Chain ตั้งแต่คิลแรก
 function VfxSys.triggerKillVFX(pos, wType, victimChar)
 	if typeof(pos) ~= "Vector3" then return end
 	if victimChar and victimChar == LocalPlayer.Character then return end
@@ -2567,22 +2029,6 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 		Cache.PendingDeathRecords[victimChar] = nil
 	end
 
-	-- นับจำนวนการสังหารต่อเนื่อง (Kill Streak / ACE)
-	if (now - State.LastKillStreakTime) <= (DeathHitVfxConfig.MultiKillWindow or 10.0) then
-		State.KillStreakCount += 1
-	else
-		State.KillStreakCount = 1
-	end
-	State.LastKillStreakTime = now
-
-	wType = wType or Helper.getHeldWeaponType() or Helper.getActiveWeaponType()
-	local skinId = State.EquippedSkins[wType]
-	local hitFx = Helper.getEquippedHitFx(wType)
-	local isShadowChainEquipped = Helper.isChainFinisherSkin(skinId, hitFx)
-
-	local isMultiKill3Plus = DeathHitVfxConfig.MultiKillChainEnabled
-		and (State.KillStreakCount >= (DeathHitVfxConfig.MultiKillThreshold or 3))
-
 	if KnifeTakedownConfig.Enabled and KnifeTakedownConfig.TriggerOnKill then
 		local activeW = wType or Helper.getHeldWeaponType() or State.LastSwingWeapon
 		if not KnifeTakedownConfig.RequireKnife or activeW == "knife" then
@@ -2590,21 +2036,14 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 		end
 	end
 
+	wType = wType or Helper.getHeldWeaponType() or Helper.getActiveWeaponType()
+	local skinId = State.EquippedSkins[wType]
+	if not skinId or skinId == "default" then return end
+
+	local hitFx = Helper.getEquippedHitFx(wType)
+	local isShadowChainEquipped = Helper.isChainFinisherSkin(skinId, hitFx)
+
 	State.LastKillVfxTime = now
-	BorderSys.clearKillScreenEffects()
-
-	-- ปล่อยเอฟเฟกต์โซ่ตรวน + วงเวทย์แดง ทันทีเมื่อถือ Shadow Chain หรือสังหารครบ 3+ ตัวต่อเนื่อง
-	local triggeredChainAlready = false
-	if (isShadowChainEquipped or isMultiKill3Plus) and (now - State.LastMultiKillFinisherTime) >= 0.35 then
-		State.LastMultiKillFinisherTime = now
-		Cache.NativeFiredStamp.finisher = now
-		triggeredChainAlready = VfxSys.playCursedChainFinisher(pos, victimChar, isMultiKill3Plus)
-	end
-
-	if not skinId or skinId == "default" then
-		BorderSys.clearKillScreenEffects()
-		return
-	end
 
 	if DeathHitVfxConfig.UseHitVfxOnDeath then
 		VfxSys.playHitVFXCore(pos, wType, victimChar)
@@ -2613,11 +2052,11 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 	if DeathHitVfxConfig.KeepKillFinisher or not DeathHitVfxConfig.UseHitVfxOnDeath then
 		local char = LocalPlayer.Character
 		local wModel = char and (char:FindFirstChild(wType == "bat" and "SaimaiBat" or "SaimaiKnife") or Helper.getHeldWeaponModel())
-		local nativeKillPlayed = triggeredChainAlready
+		local nativeKillPlayed = false
 
 		State.InternalVfxDepth += 1
 
-		-- 1) สกินตระกูล Hakuro (hk_hakuro)
+		-- 1) สกินตระกูล Hakuro (hk_hakuro) + กรอบจอ
 		if Helper.isHakuroSkin(skinId, hitFx) then
 			if Mods.HakuroModules.Impact and (now - Cache.NativeFiredStamp.impact) > 0.2 then
 				local payload = {
@@ -2626,12 +2065,10 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 					victim = victimChar,
 					isMine = true,
 					isKill = true,
-					killBorder = false,
-					showBorder = false,
-					border = false,
-					screenFx = false,
-					vignette = false,
-					blur = false,
+					killBorder = DeathHitVfxConfig.EnableKillBorder,
+					showBorder = DeathHitVfxConfig.EnableKillBorder,
+					border = DeathHitVfxConfig.EnableKillBorder,
+					screenFx = DeathHitVfxConfig.EnableKillBorder,
 					weapon = wModel,
 					weaponType = wType,
 				}
@@ -2641,6 +2078,9 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 					nativeKillPlayed = VfxSys.invokeModuleByRole(Mods.HakuroModules.Impact, { "play", "hit", "impact", "spawn", "trigger" }, pos, payload) or nativeKillPlayed
 				end
 			end
+			if Mods.HakuroModules.KillBorder and DeathHitVfxConfig.EnableKillBorder then
+				VfxSys.invokeModuleByRole(Mods.HakuroModules.KillBorder, { "play", "show", "trigger", "kill" }, pos)
+			end
 			if Mods.HakuroModules.KillAudio then
 				VfxSys.invokeModuleByRole(Mods.HakuroModules.KillAudio, { "kill", "play" }, pos)
 			end
@@ -2649,32 +2089,42 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 			end
 		end
 
-		-- 2) เอฟเฟกต์ประจำสกิน (SkinHitFx / FivemSkinFx)
-		if hitFx and hitFx ~= "" and not isShadowChainEquipped and (now - Cache.NativeFiredStamp.skinHitFx) > 0.2 then
+		-- 2) เอฟเฟกต์โซ่ตรวน Shadow Chain (เล่นทันทีทุกคิลที่ฆ่าด้วยสกิน Shadow Chain)
+		if isShadowChainEquipped then
+			Cache.NativeFiredStamp.finisher = now
+			Cache.NativeFiredStamp.skinHitFx = now
+			nativeKillPlayed = VfxSys.playCursedChainFinisher(pos, victimChar) or nativeKillPlayed
+		elseif hitFx and hitFx ~= "" and (now - Cache.NativeFiredStamp.skinHitFx) > 0.2 then
+			-- 3) สกินอื่นๆ ส่ง isKill = true เพื่อให้เล่นเอฟเฟกต์ฆ่าและกรอบจอประจำสกิน
 			if Mods.SkinHitFx and type(Mods.SkinHitFx.play) == "function" then
-				nativeKillPlayed = pcall(Mods.SkinHitFx.play, hitFx, pos, false, victimChar) or nativeKillPlayed
+				nativeKillPlayed = pcall(Mods.SkinHitFx.play, hitFx, pos, true, victimChar) or nativeKillPlayed
 			else
-				nativeKillPlayed = VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "play", "kill", "finisher", "hit", "impact" }, hitFx, pos, false, victimChar, wModel) or nativeKillPlayed
+				nativeKillPlayed = VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "play", "kill", "finisher", "hit", "impact" }, hitFx, pos, true, victimChar, wModel) or nativeKillPlayed
 			end
 
 			if Mods.FivemSkinFx and Helper.isFivemSkin(skinId, hitFx) then
 				if type(Mods.FivemSkinFx.play) == "function" then
-					nativeKillPlayed = pcall(Mods.FivemSkinFx.play, hitFx, pos, true, false) or nativeKillPlayed
+					nativeKillPlayed = pcall(Mods.FivemSkinFx.play, hitFx, pos, true, victimChar) or nativeKillPlayed
 				else
-					nativeKillPlayed = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "play", "kill", "finisher", "hit", "spawn" }, hitFx, pos, true, false) or nativeKillPlayed
+					nativeKillPlayed = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "play", "kill", "finisher", "hit", "spawn" }, hitFx, pos, true, victimChar, wModel) or nativeKillPlayed
 				end
 			end
 		end
 
 		State.InternalVfxDepth -= 1
 
+		-- 4) กรอบจอตอนตีตาย (เฉพาะตอนเราฆ่า)
+		if DeathHitVfxConfig.EnableKillBorder then
+			if Mods.SkinHitFx then
+				VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "border", "screenfx", "killborder" }, hitFx or skinId)
+			end
+			VfxSys.triggerKillScreenFlash(skinId, hitFx)
+		end
+
 		if not nativeKillPlayed then
 			VfxSys.emitServerVfxBurst(pos, skinId, hitFx, true)
 		end
 	end
-
-	BorderSys.clearKillScreenEffects()
-	task.defer(BorderSys.clearKillScreenEffects)
 end
 
 -- ============================================================================
@@ -3167,7 +2617,7 @@ function NetSys.rewriteVfxEventArgs(...)
 
 	local hitFx = Helper.getEquippedHitFx(wType)
 	for i = 1, n do
-		args[i] = VfxSys.upgradeArgValue(args[i], sid, hitFx, false)
+		args[i] = VfxSys.upgradeArgValue(args[i], sid, hitFx, false, detectedKill)
 	end
 
 	if detectedPos then
@@ -3199,13 +2649,11 @@ function NetSys.hookFinisherEvent(remote)
 							local wType = Helper.getHeldWeaponType() or Helper.getActiveWeaponType()
 							local sid = State.EquippedSkins[wType]
 							local hitFx = Helper.getEquippedHitFx(wType)
-							local isMulti3 = DeathHitVfxConfig.MultiKillChainEnabled
-								and (State.KillStreakCount >= (DeathHitVfxConfig.MultiKillThreshold or 3))
-							if not Helper.isChainFinisherSkin(sid, hitFx) and not isMulti3 then
+							if not Helper.isChainFinisherSkin(sid, hitFx) then
 								return nil
 							end
 							Cache.NativeFiredStamp.finisher = os.clock()
-							payload = VfxSys.upgradeArgValue(payload, "shadowchain", "fm_cursedchain", false)
+							payload = VfxSys.upgradeArgValue(payload, "shadowchain", "fm_cursedchain", false, true)
 						end
 					end
 					return origFn(cmd, payload, ...)
@@ -3291,59 +2739,30 @@ function NetSys.isMultiRowFeedList(container)
 end
 
 -- เปลี่ยนแบนเนอร์/ไอคอนใน KillFeed เฉพาะแถวที่ "เราถือไม้/มีด" และ "ชื่อคนฆ่าเป็นชื่อเรา" เท่านั้น!
-local KillFeedFallbackPalettes = {
-	firered = { bg = Color3.fromRGB(115, 30, 20), stroke = Color3.fromRGB(255, 95, 45) },
-	purple = { bg = Color3.fromRGB(70, 28, 115), stroke = Color3.fromRGB(190, 100, 255) },
-	y2k = { bg = Color3.fromRGB(105, 35, 95), stroke = Color3.fromRGB(115, 225, 255) },
-	chicken = { bg = Color3.fromRGB(110, 75, 18), stroke = Color3.fromRGB(255, 215, 50) },
-	stlsaimai = { bg = Color3.fromRGB(28, 75, 105), stroke = Color3.fromRGB(110, 240, 255) },
-	hakuro = { bg = Color3.fromRGB(58, 52, 88), stroke = Color3.fromRGB(235, 240, 255) },
-	shadowchain = { bg = Color3.fromRGB(95, 18, 28), stroke = Color3.fromRGB(235, 40, 60) },
-}
-
 function NetSys.applySkinToKillfeedRow(item, wType, skinId)
-	if not item or not wType or not skinId or skinId == "default" then return end
+	if not item or not Mods.KillFeedSkins or type(Mods.KillFeedSkins.get) ~= "function" then return end
+	if wType ~= "bat" and wType ~= "knife" then return end
+	if not skinId or skinId == "default" then return end
 
-	local kfData = (Mods.KillFeedSkins and type(Mods.KillFeedSkins.get) == "function")
-		and Mods.KillFeedSkins.get(wType, skinId)
-		or nil
+	local kfData = Mods.KillFeedSkins.get(wType, skinId)
+	if type(kfData) ~= "table" then return end
 
 	pcall(function()
-		local appliedCustomAsset = false
-		if type(kfData) == "table" then
-			for _, desc in ipairs(item:GetDescendants()) do
-				if desc:IsA("ImageLabel") then
-					local low = desc.Name:lower()
-					if low:find("icon") or low:find("weapon") or (desc.AbsoluteSize.X > 0 and math.abs(desc.AbsoluteSize.X - desc.AbsoluteSize.Y) <= 6 and desc.AbsoluteSize.X <= 42) then
-						if kfData.icon then
-							desc.Image = kfData.icon
-							if kfData.iconRectSize then desc.ImageRectSize = kfData.iconRectSize end
-							if kfData.iconRectOffset then desc.ImageRectOffset = kfData.iconRectOffset end
-							appliedCustomAsset = true
-						end
-					elseif low:find("banner") or low:find("bg") or desc.AbsoluteSize.X > 90 then
-						if kfData.banner then
-							desc.Image = kfData.banner
-							if kfData.bannerRectSize then desc.ImageRectSize = kfData.bannerRectSize end
-							if kfData.bannerRectOffset then desc.ImageRectOffset = kfData.bannerRectOffset end
-							appliedCustomAsset = true
-						end
+		for _, desc in ipairs(item:GetDescendants()) do
+			if desc:IsA("ImageLabel") then
+				local low = desc.Name:lower()
+				if low:find("icon") or low:find("weapon") or (desc.AbsoluteSize.X > 0 and math.abs(desc.AbsoluteSize.X - desc.AbsoluteSize.Y) <= 6 and desc.AbsoluteSize.X <= 42) then
+					if kfData.icon then
+						desc.Image = kfData.icon
+						if kfData.iconRectSize then desc.ImageRectSize = kfData.iconRectSize end
+						if kfData.iconRectOffset then desc.ImageRectOffset = kfData.iconRectOffset end
 					end
-				end
-			end
-		end
-
-		-- ปรับสีกรอบ/พื้นหลังแถว KillFeed ให้เข้ากับธีมสกินที่ถือ
-		local pal = KillFeedFallbackPalettes[skinId]
-		if pal then
-			if item:IsA("Frame") or item:IsA("CanvasGroup") then
-				item.BackgroundColor3 = pal.bg
-			end
-			for _, desc in ipairs(item:GetDescendants()) do
-				if desc:IsA("UIStroke") then
-					desc.Color = pal.stroke
-				elseif not appliedCustomAsset and desc:IsA("ImageLabel") and desc.AbsoluteSize.X > 90 then
-					desc.ImageColor3 = pal.bg
+				elseif low:find("banner") or low:find("bg") or desc.AbsoluteSize.X > 90 then
+					if kfData.banner then
+						desc.Image = kfData.banner
+						if kfData.bannerRectSize then desc.ImageRectSize = kfData.bannerRectSize end
+						if kfData.bannerRectOffset then desc.ImageRectOffset = kfData.bannerRectOffset end
+					end
 				end
 			end
 		end
@@ -3447,7 +2866,7 @@ function NetSys.checkKillfeedItem(rawItem)
 			or (pending and pending.wType)
 			or (((os.clock() - State.LastSwingTime) <= 1.5) and State.LastSwingWeapon or nil)
 
-		if wType then
+		if wType == "bat" or wType == "knife" then
 			local sid = State.EquippedSkins[wType]
 			if sid and sid ~= "default" then
 				NetSys.applySkinToKillfeedRow(item, wType, sid)
@@ -3501,13 +2920,7 @@ end
 pcall(function()
 	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
 	if pgui then
-		BorderSys.clearKillScreenEffects()
-
 		pgui.ChildAdded:Connect(function(child)
-			if BorderSys.isScreenBorderGuiObject(child) then
-				BorderSys.lockOutBorderGui(child)
-				return
-			end
 			NetSys.bindKillfeedContainer(child)
 		end)
 
@@ -4518,7 +3931,7 @@ function Skin3D.refreshCharacterWeapons()
 end
 
 -- ============================================================================
--- 11. ปลดล็อกหน้า F5 + เชื่อมต่ออาวุธและท่าฟาด/แทง (ไม่ Hook ทับ KillFeedSkins.get มั่ว)
+-- 11. ปลดล็อกหน้า F5 + เชื่อมต่อ KillFeedSkins.get เฉพาะตอนถืออาวุธ + ท่าฟาด/แทง
 -- ============================================================================
 if Mods.SkinData then
 	local origIsOwned = Mods.SkinData.isSkinOwned
@@ -4568,6 +3981,24 @@ if Mods.WeaponSkins then
 			if player == LocalPlayer then return State.EquippedSkins[weaponId] or "default" end
 			return origWsEquip(player, weaponId)
 		end
+	end
+end
+
+if Mods.KillFeedSkins and type(Mods.KillFeedSkins.get) == "function" then
+	local origKfGet = Mods.KillFeedSkins.get
+	Mods.KillFeedSkins.get = function(weapon, skin, ...)
+		local wType = tostring(weapon or ""):lower()
+		if (wType == "bat" or wType == "knife") and (skin == nil or skin == "" or skin == "default") then
+			local held = Helper.getHeldWeaponType()
+			local recentSwing = (os.clock() - State.LastSwingTime) <= 1.5
+			if held == wType or (recentSwing and State.LastSwingWeapon == wType) then
+				local equipped = State.EquippedSkins[wType]
+				if equipped and equipped ~= "default" then
+					return origKfGet(wType, equipped, ...)
+				end
+			end
+		end
+		return origKfGet(weapon, skin, ...)
 	end
 end
 
@@ -4727,12 +4158,10 @@ function Skin3D.runVfxTest()
 
 		VfxSys.triggerSwingVFX(wType)
 		task.delay(0.18, function()
-			State.KillStreakCount = (DeathHitVfxConfig.MultiKillThreshold or 3)
-			State.LastKillStreakTime = os.clock()
 			VfxSys.triggerKillVFX(dummyPart.Position, wType, dummy)
 		end)
 	end
-	Helper.notify("VFX Test [F10]", "เทสโซ่ตรวน + วงเวทย์แดง (ไร้กรอบจอ) เรียบร้อย!")
+	Helper.notify("VFX Test [F10]", "เทสเอฟเฟกต์หลังสังหาร + กรอบจอ + โซ่ตรวนเรียบร้อย!")
 end
 
 -- ============================================================================
@@ -5619,12 +5048,13 @@ local function buildStarHubUI()
 	local VfxRight = VfxMenu:Page()
 
 	VfxLeft:Label("ตั้งค่าเอฟเฟกต์การตี/สังหาร")
-	local multiKillChainToggle = VfxLeft:Toggle("เอฟเฟกต์โซ่ตรวนเมื่อฆ่า 3 ตัวขึ้นไป / ACE", false, DeathHitVfxConfig.MultiKillChainEnabled, false, function(state)
-		DeathHitVfxConfig.MultiKillChainEnabled = state
-	end)
-
-	local multiKillThreshSlider = VfxLeft:Slider("จำนวนคิลปลดล็อกเอฟเฟกต์ใหญ่", 2, 5, DeathHitVfxConfig.MultiKillThreshold, function(val)
-		DeathHitVfxConfig.MultiKillThreshold = val
+	local killBorderToggle = VfxLeft:Toggle("เอฟเฟกต์กรอบจอตอนตีตาย (เฉพาะเราฆ่า)", false, DeathHitVfxConfig.EnableKillBorder, false, function(state)
+		DeathHitVfxConfig.EnableKillBorder = state
+		Helper.unlockModuleUpvalues(Mods.SkinHitFx)
+		Helper.unlockModuleUpvalues(Mods.FivemSkinFx)
+		for _, m in ipairs(Mods.UniqueHakuroModules) do
+			Helper.unlockModuleUpvalues(m)
+		end
 	end)
 
 	local hitOnDeathToggle = VfxLeft:Toggle("ลดขั้นเป็น Hit VFX ตอนตาย", false, DeathHitVfxConfig.UseHitVfxOnDeath, false, function(state)
@@ -5635,69 +5065,83 @@ local function buildStarHubUI()
 		DeathHitVfxConfig.DisableHitVfxOnAlive = state
 	end)
 
-	local keepFinisherToggle = VfxLeft:Toggle("เล่นเอฟเฟกต์หลังสังหาร (Finisher)", false, DeathHitVfxConfig.KeepKillFinisher, false, function(state)
+	local keepFinisherToggle = VfxLeft:Toggle("เอฟเฟกต์หลังสังหาร + โซ่ตรวน Shadow Chain", false, DeathHitVfxConfig.KeepKillFinisher, false, function(state)
 		DeathHitVfxConfig.KeepKillFinisher = state
 	end)
 
 	VfxRight:Label("ทดสอบระบบ")
-	VfxRight:Button("ทดสอบเอฟเฟกต์โซ่ตรวน + วงเวทย์แดง [F10]", function()
+	VfxRight:Button("ทดสอบเอฟเฟกต์ฆ่า + กรอบจอ + โซ่ตรวน [F10]", function()
 		Skin3D.runVfxTest()
 	end)
 
-	VfxRight:Button("ล้างกรอบจอ / เอฟเฟกต์ค้างทั้งหมด", function()
-		BorderSys.clearKillScreenEffects()
-		Helper.notify("ล้างเอฟเฟกต์", "ปิดกรอบจอและล้างเอฟเฟกต์ค้างเรียบร้อย")
+	VfxRight:Button("รีเฟรชสกินทั้งหมด", function()
+		Skin3D.refreshCharacterWeapons()
+		Helper.notify("รีเฟรชสกิน", "อัปเดตสกินและเอฟเฟกต์เรียบร้อย")
 	end)
 
-	local EmoteMenu = Main:Menu("Takedown")
-	local EmoteLeft = EmoteMenu:Page()
-	local EmoteRight = EmoteMenu:Page()
+	local TakedownMenu = Main:Menu("Takedown")
+	local TakedownLeft = TakedownMenu:Page()
+	local TakedownRight = TakedownMenu:Page()
 
-	EmoteLeft:Label("ระบบ Knife Takedown (อีโมร้อย)")
-	local ktEnableToggle = EmoteLeft:Toggle("เปิดใช้ Knife Takedown [F11]", false, KnifeTakedownConfig.Enabled, false, function(state)
+	TakedownLeft:Label("ตั้งค่า Knife Takedown (อีโมร้อย)")
+	local takedownMainToggle = TakedownLeft:Toggle("เปิดอีโมร้อย [F11]", false, KnifeTakedownConfig.Enabled, false, function(state)
 		KnifeTakedownConfig.Enabled = state
 		if not state then TakedownSys.stop() end
 		if State.updateUIState then State.updateUIState() end
 	end)
 
-	local ktOnKillToggle = EmoteLeft:Toggle("เล่นอีโมหลังสังหารสำเร็จ (แนะนำ)", false, KnifeTakedownConfig.TriggerOnKill, false, function(state)
+	local takedownKillToggle = TakedownLeft:Toggle("อีโมหลังฆ่าตาย (แนะนำ/ไม่ขัดจังหวะ)", false, KnifeTakedownConfig.TriggerOnKill, false, function(state)
 		KnifeTakedownConfig.TriggerOnKill = state
 	end)
 
-	local ktOnSwingToggle = EmoteLeft:Toggle("เล่นอีโมทันทีตอนฟาด/แทง", false, KnifeTakedownConfig.TriggerOnSwing, false, function(state)
+	local takedownSwingToggle = TakedownLeft:Toggle("กดตีปุ๊บอีโมปั๊บ (อาจตัดดาเมจบางเซิฟ)", false, KnifeTakedownConfig.TriggerOnSwing, false, function(state)
 		KnifeTakedownConfig.TriggerOnSwing = state
 	end)
 
-	local ktOnlyKnifeToggle = EmoteLeft:Toggle("เฉพาะตอนถือมีดปากฉลามเท่านั้น", false, KnifeTakedownConfig.RequireKnife, false, function(state)
+	local takedownHitToggle = TakedownLeft:Toggle("ตีโดนตัวแล้วอีโม (Trigger on Hit)", false, KnifeTakedownConfig.TriggerOnHit, false, function(state)
+		KnifeTakedownConfig.TriggerOnHit = state
+	end)
+
+	local takedownKnifeOnlyToggle = TakedownLeft:Toggle("เฉพาะตอนถือปากฉลาม (Knife Only)", false, KnifeTakedownConfig.RequireKnife, false, function(state)
 		KnifeTakedownConfig.RequireKnife = state
 	end)
 
-	local ktAutoFaceToggle = EmoteLeft:Toggle("หันหน้าหาเป้าหมายอัตโนมัติ", false, KnifeTakedownConfig.AutoFaceTarget, false, function(state)
+	local takedownFaceToggle = TakedownLeft:Toggle("หันหน้าเข้าเป้าตอนเล่นอีโม", false, KnifeTakedownConfig.AutoFaceTarget, false, function(state)
 		KnifeTakedownConfig.AutoFaceTarget = state
 	end)
 
-	local activeEmoteLbl = EmoteRight:Label("อีโมที่เลือก: " .. TakedownSys.getActiveEntry().name)
-	local cycleEmoteBtn = EmoteRight:Button("เปลี่ยนท่า Takedown / อีโมถัดไป", function()
-		if #TakedownSys.EmoteList > 0 then
-			TakedownSys.EmoteIndex = (TakedownSys.EmoteIndex % #TakedownSys.EmoteList) + 1
-			KnifeTakedownConfig.SelectedEmoteKey = TakedownSys.EmoteList[TakedownSys.EmoteIndex].key
-			if State.updateUIState then State.updateUIState() end
-			Helper.notify("เลือกท่า Takedown", TakedownSys.getActiveEntry().name)
-		end
-	end)
-
-	local rangeSlider = EmoteRight:Slider("ระยะตรวจจับเป้าหมาย (Studs)", 6, 25, KnifeTakedownConfig.TargetRange, function(val)
+	local takedownRangeSlider = TakedownLeft:Slider("ระยะตรวจจับเป้าหมาย (Studs)", 5, 25, KnifeTakedownConfig.TargetRange, function(val)
 		KnifeTakedownConfig.TargetRange = val
 	end)
 
-	EmoteRight:Button("ทดสอบท่า Takedown ตอนนี้", function()
+	local takedownDurationSlider = TakedownLeft:Slider("เวลาเล่นท่า (x0.1 วิ | 0=จนจบ)", 0, 40, math.floor(KnifeTakedownConfig.AutoStopDelay * 10 + 0.5), function(val)
+		KnifeTakedownConfig.AutoStopDelay = val / 10
+	end)
+
+	local takedownActiveLbl = TakedownRight:Label("ท่า: " .. TakedownSys.getActiveEntry().name)
+	TakedownRight:Button("ทดสอบท่า Knife Takedown ทันที", function()
 		TakedownSys.trigger(nil)
 		Helper.notify("Knife Takedown", "เล่นท่า: " .. TakedownSys.getActiveEntry().name)
 	end)
 
-	EmoteRight:Button("หยุดท่า Takedown ทันที", function()
+	TakedownRight:Button("เปลี่ยนท่า Takedown / Emote ถัดไป", function()
+		if #TakedownSys.EmoteList > 0 then
+			TakedownSys.EmoteIndex = (TakedownSys.EmoteIndex % #TakedownSys.EmoteList) + 1
+			KnifeTakedownConfig.SelectedEmoteKey = TakedownSys.EmoteList[TakedownSys.EmoteIndex].key
+		end
+		if State.updateUIState then State.updateUIState() end
+		Helper.notify("เปลี่ยนท่าอีโมร้อย", TakedownSys.getActiveEntry().name)
+	end)
+
+	TakedownRight:Button("รีเซ็ตเป็น Knife Takedown อัตโนมัติ", function()
+		KnifeTakedownConfig.SelectedEmoteKey = "auto"
+		TakedownSys.EmoteIndex = 1
+		if State.updateUIState then State.updateUIState() end
+		Helper.notify("Knife Takedown", "เลือกท่า: " .. TakedownSys.getActiveEntry().name)
+	end)
+
+	TakedownRight:Button("หยุดท่า Emote ที่กำลังเล่น", function()
 		TakedownSys.stop()
-		Helper.notify("Knife Takedown", "หยุดเล่นอีโมเรียบร้อย")
 	end)
 
 	State.updateUIState = function()
@@ -5710,35 +5154,35 @@ local function buildStarHubUI()
 			quickTakedownToggle.Set(KnifeTakedownConfig.Enabled, true)
 
 			hitboxBtn.SetText("Hitbox อาวุธ: x" .. tostring(BatCombatConfig.HitboxMultiplier) .. " [F3]")
-			modeBtn.SetText(BatCombatConfig.ServerHitInject and "โหมดโจมตี: ฉีดแพ็กเก็ต (Inject)" or "โหมดโจมตี: โจมตีปกติ")
+			modeBtn.SetText(BatCombatConfig.ServerHitInject and "โหมดโจมตี: ฉีดแพ็กเก็ต (Inject)" or "โหมดโจมตี: ปกติ (ไม่ Inject)")
 
 			batHeaderLbl.Text = "ไม้พลู: " .. Helper.getSkinDisplayName("bat", State.EquippedSkins.bat)
 			knifeHeaderLbl.Text = "ปากฉลาม: " .. Helper.getSkinDisplayName("knife", State.EquippedSkins.knife)
 
-			for _, item in ipairs(batSkinButtons) do
-				item.btn.SetActive(State.EquippedSkins.bat == item.sid)
+			for _, entry in ipairs(batSkinButtons) do
+				entry.btn.SetActive(entry.sid == State.EquippedSkins.bat)
 			end
-			for _, item in ipairs(knifeSkinButtons) do
-				item.btn.SetActive(State.EquippedSkins.knife == item.sid)
+			for _, entry in ipairs(knifeSkinButtons) do
+				entry.btn.SetActive(entry.sid == State.EquippedSkins.knife)
 			end
 
 			flipToggle.Set(State.FlipState.bat, true)
 			scaleBtn.SetText("ขนาดอาวุธ: x" .. tostring(State.ScaleMultiplier.bat) .. " [F9]")
 
-			multiKillChainToggle.Set(DeathHitVfxConfig.MultiKillChainEnabled, true)
-			multiKillThreshSlider.Set(DeathHitVfxConfig.MultiKillThreshold, true)
+			killBorderToggle.Set(DeathHitVfxConfig.EnableKillBorder, true)
 			hitOnDeathToggle.Set(DeathHitVfxConfig.UseHitVfxOnDeath, true)
 			disableAliveToggle.Set(DeathHitVfxConfig.DisableHitVfxOnAlive, true)
 			keepFinisherToggle.Set(DeathHitVfxConfig.KeepKillFinisher, true)
 
-			ktEnableToggle.Set(KnifeTakedownConfig.Enabled, true)
-			ktOnKillToggle.Set(KnifeTakedownConfig.TriggerOnKill, true)
-			ktOnSwingToggle.Set(KnifeTakedownConfig.TriggerOnSwing, true)
-			ktOnlyKnifeToggle.Set(KnifeTakedownConfig.RequireKnife, true)
-			ktAutoFaceToggle.Set(KnifeTakedownConfig.AutoFaceTarget, true)
-			activeEmoteLbl.Text = "อีโมที่เลือก: " .. TakedownSys.getActiveEntry().name
-			cycleEmoteBtn.SetText("เปลี่ยนท่า (" .. tostring(TakedownSys.EmoteIndex) .. "/" .. tostring(math.max(1, #TakedownSys.EmoteList)) .. ")")
-			rangeSlider.Set(KnifeTakedownConfig.TargetRange, true)
+			takedownMainToggle.Set(KnifeTakedownConfig.Enabled, true)
+			takedownKillToggle.Set(KnifeTakedownConfig.TriggerOnKill, true)
+			takedownSwingToggle.Set(KnifeTakedownConfig.TriggerOnSwing, true)
+			takedownHitToggle.Set(KnifeTakedownConfig.TriggerOnHit, true)
+			takedownKnifeOnlyToggle.Set(KnifeTakedownConfig.RequireKnife, true)
+			takedownFaceToggle.Set(KnifeTakedownConfig.AutoFaceTarget, true)
+			takedownRangeSlider.Set(KnifeTakedownConfig.TargetRange, true)
+			takedownDurationSlider.Set(math.floor(KnifeTakedownConfig.AutoStopDelay * 10 + 0.5), true)
+			takedownActiveLbl.Text = "ท่า: " .. TakedownSys.getActiveEntry().name
 		end)
 	end
 
@@ -5746,4 +5190,6 @@ local function buildStarHubUI()
 end
 
 buildStarHubUI()
-Helper.notify("STAR HUB พร้อมใช้งาน", "กด [RightControl] เพื่อเปิด/ปิดหน้าต่างเมนู")
+
+Skin3D.refreshCharacterWeapons()
+Helper.notify("STAR HUB พร้อมใช้งาน", "ป้ายคิลเฉพาะเรา + กรอบจอตอนตีตาย + โซ่ตรวน Shadow Chain ครบแล้ว! [F10 เทส]")
