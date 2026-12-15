@@ -1,5 +1,9 @@
--- STAR HUB | Fixed Combat (ระบบฉีด Inject ไม่แลค - ไม้พลู & มีดปากฉลาม), 3D Skin, Full VFX, Strict KillFeed & ShadowChain Finisher
--- [FIXED]: ป้ายธีมคิลขึ้นเฉพาะตอนเราฆ่า + กรอบจอตอนตีตาย + เอฟเฟกต์โซ่ตรวน Shadow Chain ขึ้นครบตั้งแต่คิลแรก
+-- STAR HUB | Fixed Combat, Strict Left-Killer KillFeed Reader, Kill Screen Border & Real 3D Shadow Chain
+-- [FIXED 4 ISSUES]:
+-- 1. ลบ Hook KillFeedSkins.get ออก -> ป้ายคิลคนอื่นไม่เปลี่ยนมั่วแล้ว
+-- 2. อ่านชื่อเราจากฝั่งซ้ายของป้ายคิล (คนฆ่า) + ชื่อคนตายฝั่งขวา -> เปลี่ยนเฉพาะแถวที่เราฆ่า
+-- 3. กรอบจอเอฟเฟกต์ (Vignette Frame + Screen Flash) ขึ้นเฉพาะตอนเราตีเขาตาย
+-- 4. โซ่ตรวน Shadow Chain ยิงเข้า FinisherEvent ของเกมโดยตรง + สร้างโซ่ 3D จาก CursedChainFinisher
 
 local Svc = {
 	Players = game:GetService("Players"),
@@ -39,7 +43,7 @@ local Ext = {
 }
 
 -- ============================================================================
--- 0.0 Saimai ClientGuard Bypass (Heartbeat & Canary Safe - ทำงานอัตโนมัติทันที)
+-- 0.0 Saimai ClientGuard Bypass (Heartbeat & Canary Safe)
 -- ============================================================================
 do
 	local PulseRemote = Svc.ReplicatedStorage:FindFirstChild("SaimaiIntegrityPulse")
@@ -206,8 +210,9 @@ local KnifeTakedownConfig = {
 local DeathHitVfxConfig = {
 	UseHitVfxOnDeath = false,      -- เล่น Kill Finisher + กรอบจอเต็มรูปแบบเมื่อฆ่า
 	DisableHitVfxOnAlive = false,  -- เปิด Hit VFX ตอนตีโดนปกติ
-	KeepKillFinisher = true,       -- เปิดเอฟเฟกต์หลังสังหารและโซ่ตรวน Shadow Chain ตั้งแต่คิลแรก
+	KeepKillFinisher = true,       -- เปิดเอฟเฟกต์หลังสังหารและโซ่ตรวน Shadow Chain
 	EnableKillBorder = true,       -- เปิดเอฟเฟกต์กรอบจอตอนตีตาย (เฉพาะตอนเราฆ่า)
+	ShadowChainEveryKill = true,   -- true = โซ่ตรวนขึ้นทุกคิล / false = ขึ้นทุกๆ 3 คิล
 }
 
 local State = {
@@ -222,6 +227,7 @@ local State = {
 	LastTakedownTime = 0,
 	ComboCount = 0,
 	LastComboTime = 0,
+	KillStreakCount = 0,
 	EquippedSkins = { bat = "default", knife = "default" },
 	FlipState = { bat = false, knife = false },
 	ScaleMultiplier = { bat = 1.0, knife = 1.0 },
@@ -344,7 +350,7 @@ function Helper.notify(title, text)
 end
 
 -- ============================================================================
--- 1. โหลดโมดูลหลักตามโครงสร้างไฟล์จริงของเกม + ปลดล็อกเอฟเฟกต์สกิน & กรอบจอตอนฆ่า
+-- 1. โหลดโมดูลหลักตามโครงสร้างไฟล์จริงของเกม + ปลดล็อกเอฟเฟกต์สกิน & กรอบจอ
 -- ============================================================================
 function Helper.unlockModuleUpvalues(tbl, visited)
 	if type(tbl) ~= "table" or not Ext.getupvalues or not Ext.setupvalue then return end
@@ -676,7 +682,9 @@ end
 
 function Helper.stripRichText(str)
 	if type(str) ~= "string" then return "" end
-	return (str:gsub("<[^>]+>", ""))
+	local s = str:gsub("<[^>]+>", "")
+	s = s:gsub("^%s*(.-)%s*$", "%1")
+	return s
 end
 
 function Helper.escapeLuaPattern(str)
@@ -685,6 +693,7 @@ end
 
 function Helper.findExactTokenPos(cleanText, token)
 	if type(cleanText) ~= "string" or type(token) ~= "string" or token == "" then return nil end
+	if cleanText == token then return 1, #cleanText end
 	local escaped = Helper.escapeLuaPattern(token)
 	local searchFrom = 1
 	while true do
@@ -1563,7 +1572,7 @@ for _, m in ipairs(Mods.ExtraFinisherModules) do
 end
 
 -- ============================================================================
--- 5. สแกนเทมเพลต VFX/Sound + เอฟเฟกต์กรอบจอตอนฆ่า + โซ่ตรวน Shadow Chain ของแท้
+-- 5. สแกนเทมเพลต VFX/Sound + กรอบจอเอฟเฟกต์ตอนฆ่า + โซ่ตรวน Shadow Chain 3D ของแท้
 -- ============================================================================
 function VfxSys.hasVisualVfx(inst)
 	if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail") or inst:IsA("Light") then return true end
@@ -1692,24 +1701,26 @@ do
 		fm_cursedchain = { Color3.fromRGB(235, 35, 55), Color3.fromRGB(145, 25, 45) },
 	}
 
+	-- กรอบจอเอฟเฟกต์ตอนตีเขาตาย (ขอบจอเรืองแสง + แฟลชสีประจำสกิน เฉพาะฝั่งเรา)
 	function VfxSys.triggerKillScreenFlash(skinId, hitFx)
 		if not DeathHitVfxConfig.EnableKillBorder then return end
 		local cols = SkinColorPalettes[skinId] or (hitFx and SkinColorPalettes[tostring(hitFx):lower()]) or { Color3.fromRGB(235, 35, 55), Color3.fromRGB(145, 25, 45) }
 
+		-- 1) แสง ColorCorrection วาบบนหน้าจอ
 		pcall(function()
 			local cc = Instance.new("ColorCorrectionEffect")
 			cc.Name = "StarKillScreenFlash"
 			cc.TintColor = Color3.fromRGB(
-				math.floor(205 + cols[1].R * 50),
-				math.floor(205 + cols[1].G * 50),
-				math.floor(205 + cols[1].B * 50)
+				math.floor(195 + cols[1].R * 60),
+				math.floor(195 + cols[1].G * 60),
+				math.floor(195 + cols[1].B * 60)
 			)
-			cc.Contrast = 0.16
-			cc.Saturation = 0.22
+			cc.Contrast = 0.22
+			cc.Saturation = 0.28
 			cc.Parent = Svc.Lighting
 			Cache.CustomInstances[cc] = true
 
-			local tw = Svc.TweenService:Create(cc, TweenInfo.new(0.42, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			local tw = Svc.TweenService:Create(cc, TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 				TintColor = Color3.new(1, 1, 1),
 				Contrast = 0,
 				Saturation = 0,
@@ -1718,7 +1729,72 @@ do
 			tw.Completed:Connect(function()
 				if cc and cc.Parent then cc:Destroy() end
 			end)
-			Svc.Debris:AddItem(cc, 0.5)
+			Svc.Debris:AddItem(cc, 0.65)
+		end)
+
+		-- 2) กรอบขอบจอเรืองแสง 4 ด้าน (ScreenGui Vignette Border) เห็นชัดเจนทุกสกิน
+		pcall(function()
+			local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			if not pgui then return end
+
+			local oldGui = pgui:FindFirstChild("StarKillBorderOverlay")
+			if oldGui then oldGui:Destroy() end
+
+			local borderGui = Instance.new("ScreenGui")
+			borderGui.Name = "StarKillBorderOverlay"
+			borderGui.IgnoreGuiInset = true
+			borderGui.ResetOnSpawn = false
+			borderGui.DisplayOrder = 950
+			Cache.CustomInstances[borderGui] = true
+			borderGui.Parent = pgui
+
+			local edges = {
+				{ pos = UDim2.new(0, 0, 0, 0), size = UDim2.new(1, 0, 0, 44), rot = 90 },
+				{ pos = UDim2.new(0, 0, 1, -44), size = UDim2.new(1, 0, 0, 44), rot = -90 },
+				{ pos = UDim2.new(0, 0, 0, 0), size = UDim2.new(0, 44, 1, 0), rot = 0 },
+				{ pos = UDim2.new(1, -44, 0, 0), size = UDim2.new(0, 44, 1, 0), rot = 180 },
+			}
+
+			for _, edge in ipairs(edges) do
+				local f = Instance.new("Frame")
+				f.BorderSizePixel = 0
+				f.BackgroundColor3 = cols[1]
+				f.BackgroundTransparency = 0.18
+				f.Position = edge.pos
+				f.Size = edge.size
+				f.Parent = borderGui
+
+				local grad = Instance.new("UIGradient")
+				grad.Rotation = edge.rot
+				grad.Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0),
+					NumberSequenceKeypoint.new(0.45, 0.55),
+					NumberSequenceKeypoint.new(1, 1),
+				})
+				grad.Parent = f
+
+				Svc.TweenService:Create(f, TweenInfo.new(0.65, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+					BackgroundTransparency = 1,
+				}):Play()
+			end
+
+			local strokeFrame = Instance.new("Frame")
+			strokeFrame.BackgroundTransparency = 1
+			strokeFrame.Size = UDim2.new(1, 0, 1, 0)
+			strokeFrame.Parent = borderGui
+
+			local uiStroke = Instance.new("UIStroke")
+			uiStroke.Color = cols[1]
+			uiStroke.Thickness = 6
+			uiStroke.Transparency = 0.1
+			uiStroke.Parent = strokeFrame
+
+			Svc.TweenService:Create(uiStroke, TweenInfo.new(0.65, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				Transparency = 1,
+				Thickness = 1,
+			}):Play()
+
+			Svc.Debris:AddItem(borderGui, 0.7)
 		end)
 	end
 
@@ -1732,6 +1808,7 @@ do
 		holder.CanTouch = false
 		holder.CanQuery = false
 		holder.Transparency = 1
+		Cache.CustomInstances[holder] = true
 		holder.Parent = workspace
 
 		local usedTemplate = false
@@ -1811,7 +1888,184 @@ do
 	end
 end
 
--- เรียกใช้เอฟเฟกต์โซ่ตรวน Shadow Chain (CursedChainFinisher) ของตัวเกมโดยตรงครบทุกโมดูล
+-- สร้างโซ่ตรวน 3D 4 เส้น + รูนวงแหวนสีแดงดำของ CursedChainFinisher พุ่งรัดเป้าหมายทันที
+function VfxSys.spawnReal3DCursedChain(pos, victimChar)
+	local centerPos = pos
+	if victimChar and victimChar.Parent then
+		local r = Helper.getTargetRootPosition(victimChar)
+		if r then centerPos = r end
+	end
+
+	local container = Instance.new("Folder")
+	container.Name = "Saimai3DCursedChain"
+	Cache.CustomInstances[container] = true
+	container.Parent = workspace
+
+	-- ค้นหาโมเดลโซ่ตรวนหรือชิ้นส่วนโซ่จาก ReplicatedStorage.CursedChainFinisher ถ้ามี
+	local chainAssetTpl = nil
+	if Mods.FinisherRoot then
+		for _, desc in ipairs(Mods.FinisherRoot:GetDescendants()) do
+			if (desc:IsA("Model") or desc:IsA("BasePart") or desc:IsA("MeshPart")) then
+				chainAssetTpl = desc
+				break
+			end
+		end
+	end
+
+	local anchorPart = Instance.new("Part")
+	anchorPart.Anchored = true
+	anchorPart.CanCollide = false
+	anchorPart.CanTouch = false
+	anchorPart.CanQuery = false
+	anchorPart.Transparency = 1
+	anchorPart.Size = Vector3.new(0.2, 0.2, 0.2)
+	anchorPart.CFrame = CFrame.new(centerPos)
+	anchorPart.Parent = container
+
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(235, 30, 55)
+	light.Brightness = 5
+	light.Range = 18
+	light.Parent = anchorPart
+
+	-- วงแหวนคำสาปบนพื้น 2 ชั้นหมุนสวนทาง
+	local rings = {}
+	for rIdx = 1, 2 do
+		local ring = Instance.new("Part")
+		ring.Anchored = true
+		ring.CanCollide = false
+		ring.CanTouch = false
+		ring.CanQuery = false
+		ring.Material = Enum.Material.Neon
+		ring.Color = rIdx == 1 and Color3.fromRGB(220, 25, 45) or Color3.fromRGB(45, 10, 18)
+		ring.Shape = Enum.PartType.Cylinder
+		ring.Size = Vector3.new(0.12, rIdx == 1 and 7.5 or 10.5, rIdx == 1 and 7.5 or 10.5)
+		ring.CFrame = CFrame.new(centerPos - Vector3.new(0, 2.5, 0)) * CFrame.Angles(0, 0, math.rad(90))
+		ring.Transparency = 0.15
+		ring.Parent = container
+		table.insert(rings, ring)
+	end
+
+	-- เส้นโซ่ตรวน 4 ทิศทางพุ่งจากพื้น/อากาศเข้าพันธนาการกลางตัวเป้าหมาย
+	local chainBeams = {}
+	local angles = { 45, 135, 225, 315 }
+	for idx, deg in ipairs(angles) do
+		local rad = math.rad(deg)
+		local startOffset = Vector3.new(math.cos(rad) * 8.5, (idx % 2 == 0) and 5.5 or -2.2, math.sin(rad) * 8.5)
+		local startPos = centerPos + startOffset
+
+		local pStart = Instance.new("Part")
+		pStart.Anchored = true
+		pStart.CanCollide = false
+		pStart.CanTouch = false
+		pStart.CanQuery = false
+		pStart.Transparency = 1
+		pStart.Size = Vector3.new(0.2, 0.2, 0.2)
+		pStart.CFrame = CFrame.new(startPos)
+		pStart.Parent = container
+
+		local pTip = Instance.new("Part")
+		pTip.Anchored = true
+		pTip.CanCollide = false
+		pTip.CanTouch = false
+		pTip.CanQuery = false
+		pTip.Material = Enum.Material.Neon
+		pTip.Color = Color3.fromRGB(235, 35, 55)
+		pTip.Size = Vector3.new(0.45, 0.45, 1.2)
+		pTip.CFrame = CFrame.lookAt(startPos, centerPos)
+		pTip.Parent = container
+
+		local att0 = Instance.new("Attachment", pStart)
+		local att1 = Instance.new("Attachment", pTip)
+
+		local beam = Instance.new("Beam")
+		beam.Attachment0 = att0
+		beam.Attachment1 = att1
+		beam.FaceCamera = true
+		beam.Width0 = 0.85
+		beam.Width1 = 0.85
+		beam.Texture = (Mods.FinisherConfig and Mods.FinisherConfig.ChainTexture) or "rbxassetid://6060542021"
+		beam.TextureMode = Enum.TextureMode.Wrap
+		beam.TextureLength = 2.2
+		beam.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(90, 15, 25)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(235, 35, 55)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 90, 110)),
+		})
+		beam.LightEmission = 0.85
+		beam.Parent = pStart
+
+		-- แท่งโซ่โลหะสีดำ-แดงประกอบตามแนวโซ่
+		local linkBar = Instance.new("Part")
+		linkBar.Anchored = true
+		linkBar.CanCollide = false
+		linkBar.CanTouch = false
+		linkBar.CanQuery = false
+		linkBar.Material = Enum.Material.Metal
+		linkBar.Color = Color3.fromRGB(32, 12, 16)
+		linkBar.Size = Vector3.new(0.32, 0.32, 0.5)
+		linkBar.CFrame = CFrame.lookAt(startPos, centerPos)
+		linkBar.Parent = container
+
+		table.insert(chainBeams, {
+			startPos = startPos,
+			endPos = centerPos + Vector3.new(math.cos(rad) * 0.6, 0.3, math.sin(rad) * 0.6),
+			tip = pTip,
+			bar = linkBar,
+			beam = beam,
+		})
+	end
+
+	-- อนิเมชันพุ่งโซ่เข้าล็อกเป้าหมาย (0.22 วิ) แล้วระเบิดสลาย (1.4 วิ)
+	task.spawn(function()
+		local t0 = os.clock()
+		while (os.clock() - t0) < 0.22 and container.Parent do
+			local alpha = math.clamp((os.clock() - t0) / 0.22, 0, 1)
+			local ease = 1 - math.pow(1 - alpha, 3)
+			for _, cb in ipairs(chainBeams) do
+				local curTip = cb.startPos:Lerp(cb.endPos, ease)
+				local dist = (curTip - cb.startPos).Magnitude
+				local mid = (cb.startPos + curTip) * 0.5
+				cb.tip.CFrame = CFrame.lookAt(curTip, cb.endPos)
+				cb.bar.Size = Vector3.new(0.28, 0.28, math.max(0.2, dist))
+				cb.bar.CFrame = CFrame.lookAt(mid, curTip)
+			end
+			Svc.RunService.Heartbeat:Wait()
+		end
+
+		-- เอฟเฟกต์ระเบิดโซ่ตรวนตอนล็อกครบ 4 เส้น
+		local burst = Instance.new("ParticleEmitter")
+		burst.Color = ColorSequence.new(Color3.fromRGB(245, 40, 60), Color3.fromRGB(60, 10, 20))
+		burst.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(1, 0) })
+		burst.Lifetime = NumberRange.new(0.4, 0.85)
+		burst.Speed = NumberRange.new(14, 28)
+		burst.SpreadAngle = Vector2.new(180, 180)
+		burst.LightEmission = 1
+		burst.Rate = 0
+		burst.Parent = anchorPart
+		burst:Emit(36)
+
+		task.wait(0.85)
+
+		-- เฟดจางหาย
+		for _, r in ipairs(rings) do
+			if r and r.Parent then
+				Svc.TweenService:Create(r, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+			end
+		end
+		for _, cb in ipairs(chainBeams) do
+			if cb.tip and cb.tip.Parent then
+				Svc.TweenService:Create(cb.tip, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+				Svc.TweenService:Create(cb.bar, TweenInfo.new(0.4), { Transparency = 1 }):Play()
+			end
+		end
+		Svc.TweenService:Create(light, TweenInfo.new(0.4), { Brightness = 0 }):Play()
+		task.wait(0.45)
+		if container and container.Parent then container:Destroy() end
+	end)
+end
+
+-- เรียกใช้เอฟเฟกต์โซ่ตรวน Shadow Chain (ยิง FinisherEvent ของเกม + FinisherPlayer + โซ่ 3D)
 function VfxSys.playCursedChainFinisher(pos, victimChar)
 	local char = LocalPlayer.Character
 	local victimPlayer = victimChar and Svc.Players:GetPlayerFromCharacter(victimChar) or nil
@@ -1846,7 +2100,19 @@ function VfxSys.playCursedChainFinisher(pos, victimChar)
 
 	State.InternalVfxDepth += 1
 
-	-- 1) เรียกผ่าน SkinHitFx และ FivemSkinFx โดยส่ง isKill = true (เพื่อให้ตัวเกมรันระบบ Finisher เต็มรูปแบบ)
+	-- 1) ยิงเข้า CursedChainFinisher.FinisherEvent.OnClientEvent ของตัวเกมโดยตรง!
+	if Mods.FinisherEvent and Ext.getconnections then
+		pcall(function()
+			for _, conn in ipairs(Ext.getconnections(Mods.FinisherEvent.OnClientEvent)) do
+				if conn.Function then
+					task.spawn(conn.Function, "play", finData)
+					played = true
+				end
+			end
+		end)
+	end
+
+	-- 2) เรียกผ่าน SkinHitFx และ FivemSkinFx โดยส่ง isKill = true
 	if Mods.SkinHitFx then
 		if type(Mods.SkinHitFx.play) == "function" then
 			played = pcall(Mods.SkinHitFx.play, "fm_cursedchain", pos, true, victimChar) or played
@@ -1863,13 +2129,11 @@ function VfxSys.playCursedChainFinisher(pos, victimChar)
 		end
 	end
 
-	-- 2) เรียก CursedChainFinisher.FinisherPlayer ของตัวเกมโดยตรง
+	-- 3) เรียก FinisherPlayer.play ของตัวเกม
 	if Mods.FinisherPlayer then
 		if type(Mods.FinisherPlayer.play) == "function" then
 			played = pcall(Mods.FinisherPlayer.play, finData) or played
-			if not played then
-				played = pcall(Mods.FinisherPlayer.play, victimChar, pos, LocalPlayer) or played
-			end
+			played = pcall(Mods.FinisherPlayer.play, victimChar, pos, LocalPlayer) or played
 		else
 			played = VfxSys.invokeModuleByRole(Mods.FinisherPlayer, { "play", "start", "trigger", "spawn" }, finData) or played
 		end
@@ -1880,7 +2144,11 @@ function VfxSys.playCursedChainFinisher(pos, victimChar)
 	end
 
 	State.InternalVfxDepth -= 1
-	return played
+
+	-- 4) สร้างโซ่ตรวน 3D พุ่งล็อกเป้าหมายการันตีขึ้นทุกครั้งที่ติดเงื่อนไข
+	VfxSys.spawnReal3DCursedChain(pos, victimChar)
+	VfxSys.emitServerVfxBurst(pos, "shadowchain", "fm_cursedchain", true)
+	return true
 end
 
 function VfxSys.triggerSwingVFX(wType)
@@ -2014,7 +2282,7 @@ function VfxSys.triggerHitVFX(pos, wType, victimChar)
 	VfxSys.playHitVFXCore(pos, wType, victimChar)
 end
 
--- ระบบเอฟเฟกต์หลังสังหาร (Death / Kill VFX) + กรอบจอตอนฆ่า + โซ่ตรวน Shadow Chain ตั้งแต่คิลแรก
+-- ระบบเอฟเฟกต์หลังสังหาร (Death / Kill VFX) + กรอบจอตอนตีเขาตาย + โซ่ตรวน Shadow Chain
 function VfxSys.triggerKillVFX(pos, wType, victimChar)
 	if typeof(pos) ~= "Vector3" then return end
 	if victimChar and victimChar == LocalPlayer.Character then return end
@@ -2028,6 +2296,8 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 		if hum then Cache.KillVfxCooldown[hum] = now end
 		Cache.PendingDeathRecords[victimChar] = nil
 	end
+
+	State.KillStreakCount += 1
 
 	if KnifeTakedownConfig.Enabled and KnifeTakedownConfig.TriggerOnKill then
 		local activeW = wType or Helper.getHeldWeaponType() or State.LastSwingWeapon
@@ -2056,7 +2326,7 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 
 		State.InternalVfxDepth += 1
 
-		-- 1) สกินตระกูล Hakuro (hk_hakuro) + กรอบจอ
+		-- 1) สกินตระกูล Hakuro
 		if Helper.isHakuroSkin(skinId, hitFx) then
 			if Mods.HakuroModules.Impact and (now - Cache.NativeFiredStamp.impact) > 0.2 then
 				local payload = {
@@ -2089,13 +2359,18 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 			end
 		end
 
-		-- 2) เอฟเฟกต์โซ่ตรวน Shadow Chain (เล่นทันทีทุกคิลที่ฆ่าด้วยสกิน Shadow Chain)
+		-- 2) เอฟเฟกต์โซ่ตรวน Shadow Chain (ขึ้นทุกคิลหรือทุก 3 คิลตามตั้งค่า)
 		if isShadowChainEquipped then
-			Cache.NativeFiredStamp.finisher = now
-			Cache.NativeFiredStamp.skinHitFx = now
-			nativeKillPlayed = VfxSys.playCursedChainFinisher(pos, victimChar) or nativeKillPlayed
+			local shouldChain = DeathHitVfxConfig.ShadowChainEveryKill or (State.KillStreakCount % 3 == 0)
+			if shouldChain then
+				Cache.NativeFiredStamp.finisher = now
+				Cache.NativeFiredStamp.skinHitFx = now
+				nativeKillPlayed = VfxSys.playCursedChainFinisher(pos, victimChar) or nativeKillPlayed
+			else
+				VfxSys.emitServerVfxBurst(pos, "shadowchain", "fm_cursedchain", true)
+				nativeKillPlayed = true
+			end
 		elseif hitFx and hitFx ~= "" and (now - Cache.NativeFiredStamp.skinHitFx) > 0.2 then
-			-- 3) สกินอื่นๆ ส่ง isKill = true เพื่อให้เล่นเอฟเฟกต์ฆ่าและกรอบจอประจำสกิน
 			if Mods.SkinHitFx and type(Mods.SkinHitFx.play) == "function" then
 				nativeKillPlayed = pcall(Mods.SkinHitFx.play, hitFx, pos, true, victimChar) or nativeKillPlayed
 			else
@@ -2113,7 +2388,7 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 
 		State.InternalVfxDepth -= 1
 
-		-- 4) กรอบจอตอนตีตาย (เฉพาะตอนเราฆ่า)
+		-- 3) กรอบจอเอฟเฟกต์ตอนตีเขาตาย (ขึ้นเฉพาะตอนเราฆ่า)
 		if DeathHitVfxConfig.EnableKillBorder then
 			if Mods.SkinHitFx then
 				VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "border", "screenfx", "killborder" }, hitFx or skinId)
@@ -2128,7 +2403,7 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 end
 
 -- ============================================================================
--- 6. ระบบไม้พลู & มีดปากฉลาม: ระบบฉีดแพ็กเก็ต Inject (ไม่ยิง Touch/ไม่แลค)
+-- 6. ระบบไม้พลู & มีดปากฉลาม: ระบบฉีดแพ็กเก็ต Inject (ไม่แลค)
 -- ============================================================================
 Mods.SaimaiPackBat = Mods.SaimaiPackBat or (function()
 	local m = Svc.ReplicatedStorage:FindFirstChild("SaimaiPack_Bat", true)
@@ -2492,13 +2767,6 @@ function CombatSys.applyWeaponHitbox(weaponModel)
 	CombatSys.getWeaponTouchParts(weaponModel)
 end
 
-function CombatSys.executeCritInstantKillBurst(targetModel, weaponAnchor, fallbackHitPart)
-	CombatSys.registerHit(targetModel, fallbackHitPart or weaponAnchor)
-end
-
-function CombatSys.triggerSwingAreaSweep()
-end
-
 function CombatSys.onWeaponSwingStarted(wType, animName)
 	local _, detectedType = Helper.getHeldWeaponModel()
 	wType = wType or detectedType
@@ -2529,7 +2797,7 @@ Svc.RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================================
--- 7. ดัก RemoteEvents + KillFeed UI (เปลี่ยนเฉพาะตอนเราถือไม้/มีดและเป็นชื่อเราฆ่าเท่านั้น!)
+-- 7. ดัก RemoteEvents + อ่านชื่อเราจากป้าย KillFeed ฝั่งซ้าย (คนฆ่า)
 -- ============================================================================
 function NetSys.rewriteVfxEventArgs(...)
 	if not Helper.hasAnyCustomSkin() then return ... end
@@ -2631,7 +2899,6 @@ function NetSys.rewriteVfxEventArgs(...)
 	return table.unpack(args, 1, n)
 end
 
--- ดัก FinisherEvent ของ CursedChainFinisherClient โดยตรง
 function NetSys.hookFinisherEvent(remote)
 	if not Ext.getconnections or not Ext.hookfunction then return end
 	if not remote or not remote:IsA("RemoteEvent") then return end
@@ -2738,7 +3005,7 @@ function NetSys.isMultiRowFeedList(container)
 	return false
 end
 
--- เปลี่ยนแบนเนอร์/ไอคอนใน KillFeed เฉพาะแถวที่ "เราถือไม้/มีด" และ "ชื่อคนฆ่าเป็นชื่อเรา" เท่านั้น!
+-- เปลี่ยนแบนเนอร์/ไอคอนใน KillFeed เฉพาะแถวที่ชื่อเราอยู่ฝั่งซ้าย (คนฆ่า) เท่านั้น
 function NetSys.applySkinToKillfeedRow(item, wType, skinId)
 	if not item or not Mods.KillFeedSkins or type(Mods.KillFeedSkins.get) ~= "function" then return end
 	if wType ~= "bat" and wType ~= "knife" then return end
@@ -2769,7 +3036,7 @@ function NetSys.applySkinToKillfeedRow(item, wType, skinId)
 	end)
 end
 
--- เดินขึ้นไปหา Root ของแถว KillFeed 1 บรรทัด (ไม่ให้เผลอไปจับ Container รวมทุกแถว)
+-- เดินขึ้นไปหา Root ของแถว KillFeed 1 แถว (ต้องเป็นลูกโดยตรงของ UIListLayout / ScrollingFrame)
 function NetSys.resolveFeedRowRoot(inst)
 	local cur = inst
 	while cur and cur.Parent do
@@ -2787,6 +3054,8 @@ function NetSys.resolveFeedRowRoot(inst)
 	return inst
 end
 
+-- [ข้อ 1 & ข้อ 3]: อ่านชื่อเราจากป้ายคิล (ฝั่งซ้าย = คนฆ่า, ฝั่งขวา = คนตาย)
+-- ถ้าชื่อเราอยู่ฝั่งซ้าย -> เปลี่ยนแบนเนอร์แถวนั้น + สั่งรันเอฟเฟกต์ + กรอบจอ + โซ่ตรวนทันที!
 function NetSys.checkKillfeedItem(rawItem)
 	if not rawItem or not rawItem.Parent then return end
 	local item = NetSys.resolveFeedRowRoot(rawItem)
@@ -2803,11 +3072,15 @@ function NetSys.checkKillfeedItem(rawItem)
 	end
 	if #labels == 0 or #labels > 10 then return end
 
-	-- ตรวจให้ชัวร์ 100% ว่าแถวนี้ "ชื่อเราอยู่ฝั่งคนฆ่า" (ซ้ายสุด / ก่อนชื่อคนตาย)
-	local killerLabelX = nil
-	local killerLabelY = nil
+	-- เรียงลำดับ TextLabel ในแถวนี้จากซ้ายไปขวา (X น้อย -> X มาก)
+	table.sort(labels, function(a, b)
+		return a.AbsolutePosition.X < b.AbsolutePosition.X
+	end)
+
+	local killerLabel = nil
 	local victimPlayer = nil
 
+	-- กรณีที่ 1: ชื่อคนฆ่าและคนตายอยู่ใน TextLabel เดียวกัน (เช่น "บอส AI ฆ่า kaiwa")
 	for _, lbl in ipairs(labels) do
 		local clean = Helper.stripRichText(lbl.Text or "")
 		if clean ~= "" then
@@ -2816,55 +3089,69 @@ function NetSys.checkKillfeedItem(rawItem)
 				local sameLineVic, vicPos = NetSys.findBestOtherPlayerInText(clean, nil)
 				if sameLineVic and vicPos then
 					if myPos < vicPos then
+						killerLabel = lbl
 						victimPlayer = sameLineVic
 						break
 					else
+						-- ชื่อเราอยู่หลัง = เราโดนฆ่า -> ห้ามทำอะไรทั้งสิ้น
 						return
 					end
 				else
-					killerLabelX = lbl.AbsolutePosition.X
-					killerLabelY = lbl.AbsolutePosition.Y
+					killerLabel = lbl
+					break
 				end
 			end
 		end
 	end
 
-	if not victimPlayer and killerLabelX and killerLabelY then
-		local bestX = math.huge
+	-- กรณีที่ 2: ป้ายคิล Saimai Town แยก TextLabel ซ้าย (คนฆ่า) กับขวา (คนตาย)
+	if killerLabel and not victimPlayer then
+		-- เช็กว่า killerLabel ต้องเป็นป้ายชื่อฝั่งซ้ายสุด (ไม่มีชื่อผู้เล่นคนอื่นอยู่ซ้ายกว่าเรา)
 		for _, lbl in ipairs(labels) do
-			local clean = Helper.stripRichText(lbl.Text or "")
-			if clean ~= "" and not Helper.findPlayerMatchInText(clean, LocalPlayer) then
-				local cand = NetSys.findBestOtherPlayerInText(clean, nil)
-				if cand then
-					local dy = math.abs(lbl.AbsolutePosition.Y - killerLabelY)
-					local dx = lbl.AbsolutePosition.X - killerLabelX
-					if dy <= 18 then
-						if dx > 5 and lbl.AbsolutePosition.X < bestX then
-							bestX = lbl.AbsolutePosition.X
-							victimPlayer = cand
-						elseif dx < -5 then
-							return
-						end
+			if lbl ~= killerLabel and lbl.AbsolutePosition.X < (killerLabel.AbsolutePosition.X - 4) then
+				local clean = Helper.stripRichText(lbl.Text or "")
+				if clean ~= "" and NetSys.findBestOtherPlayerInText(clean, nil) ~= nil then
+					-- มีชื่อคนอื่นอยู่ทางซ้ายของเรา = เขาฆ่าเรา -> ข้ามทันที
+					return
+				end
+			end
+		end
+
+		-- หาชื่อคนตายจากป้ายฝั่งขวาของ killerLabel
+		for i = #labels, 1, -1 do
+			local lbl = labels[i]
+			if lbl ~= killerLabel and lbl.AbsolutePosition.X > (killerLabel.AbsolutePosition.X + 8) then
+				local clean = Helper.stripRichText(lbl.Text or "")
+				if clean ~= "" and not Helper.findPlayerMatchInText(clean, LocalPlayer) then
+					local cand = NetSys.findBestOtherPlayerInText(clean, nil)
+					if cand then
+						victimPlayer = cand
+						break
 					end
 				end
 			end
 		end
 	end
 
-	if victimPlayer and victimPlayer.Character then
+	-- ยืนยันแล้วว่าแถวนี้ "ชื่อเราอยู่ฝั่งซ้ายสุด (คนฆ่า)"
+	if killerLabel then
 		Cache.ProcessedFeedItems[item] = true
-		local vChar = victimPlayer.Character
-		Helper.markVerifiedKill(vChar)
 
-		local pending = Cache.PendingDeathRecords[vChar]
-		local pos = (pending and (os.clock() - pending.time) <= 1.5 and pending.pos)
-			or Helper.getTargetRootPosition(vChar)
+		local vChar = victimPlayer and victimPlayer.Character or nil
+		if vChar then
+			Helper.markVerifiedKill(vChar)
+		end
 
-		-- เช็กอาวุธที่เราถืออยู่จริง (หรือเพิ่งใช้ตีภายใน 1.5 วิ) เท่านั้น! ถ้าไม่ได้ถือไม้/มีดจะไม่เปลี่ยน KillFeed มั่ว
+		local pending = vChar and Cache.PendingDeathRecords[vChar] or nil
+		local pos = (pending and (os.clock() - pending.time) <= 2.0 and pending.pos)
+			or (vChar and Helper.getTargetRootPosition(vChar))
+			or (LocalPlayer.Character and Helper.getTargetRootPosition(LocalPlayer.Character))
+
+		-- เช็กอาวุธที่เราถืออยู่จริง (หรือเพิ่งตีภายใน 2 วิ) เพื่อเปลี่ยนแบนเนอร์/ไอคอนของแถวนี้เฉพาะเรา
 		local heldWType = Helper.getHeldWeaponType()
 		local wType = heldWType
 			or (pending and pending.wType)
-			or (((os.clock() - State.LastSwingTime) <= 1.5) and State.LastSwingWeapon or nil)
+			or (((os.clock() - State.LastSwingTime) <= 2.0) and State.LastSwingWeapon or Helper.getActiveWeaponType())
 
 		if wType == "bat" or wType == "knife" then
 			local sid = State.EquippedSkins[wType]
@@ -2873,8 +3160,9 @@ function NetSys.checkKillfeedItem(rawItem)
 			end
 		end
 
+		-- [ข้อ 3]: สั่งให้เอฟเฟกต์ + กรอบจอ + โซ่ตรวนทำงานทันทีจากการอ่านชื่อเราในป้ายคิล!
 		if pos then
-			VfxSys.triggerKillVFX(pos, wType or Helper.getActiveWeaponType(), vChar)
+			VfxSys.triggerKillVFX(pos, wType, vChar)
 		end
 	end
 end
@@ -2890,13 +3178,13 @@ function NetSys.bindKillfeedContainer(container)
 		local createdAt = os.clock()
 		local conn
 		conn = lbl:GetPropertyChangedSignal("Text"):Connect(function()
-			if (os.clock() - createdAt) > 1.2 then
+			if (os.clock() - createdAt) > 1.5 then
 				if conn then conn:Disconnect() end
 				return
 			end
 			NetSys.checkKillfeedItem(lbl)
 		end)
-		task.delay(1.25, function()
+		task.delay(1.55, function()
 			if conn then conn:Disconnect() end
 		end)
 		task.defer(NetSys.checkKillfeedItem, lbl)
@@ -3609,7 +3897,7 @@ function Skin3D.getOrBuildSkinModel(wType, skinId)
 end
 
 -- ============================================================================
--- 10. ติดตั้ง Attachment (ขยายระยะฟาดจริง) + สวมโมเดล + ซิงก์ออร่าทุกโมดูล
+-- 10. ติดตั้ง Attachment + สวมโมเดล + ซิงก์ออร่าทุกโมดูล
 -- ============================================================================
 function Skin3D.clampSize(vec)
 	return Vector3.new(math.min(vec.X, 9.5), math.min(vec.Y, 9.5), math.min(vec.Z, 9.5))
@@ -3931,7 +4219,7 @@ function Skin3D.refreshCharacterWeapons()
 end
 
 -- ============================================================================
--- 11. ปลดล็อกหน้า F5 + เชื่อมต่อ KillFeedSkins.get เฉพาะตอนถืออาวุธ + ท่าฟาด/แทง
+-- 11. ปลดล็อกหน้า F5 + จับจังหวะฟาด/แทง (ไม่ Hook KillFeedSkins.get ของคนอื่น)
 -- ============================================================================
 if Mods.SkinData then
 	local origIsOwned = Mods.SkinData.isSkinOwned
@@ -3981,24 +4269,6 @@ if Mods.WeaponSkins then
 			if player == LocalPlayer then return State.EquippedSkins[weaponId] or "default" end
 			return origWsEquip(player, weaponId)
 		end
-	end
-end
-
-if Mods.KillFeedSkins and type(Mods.KillFeedSkins.get) == "function" then
-	local origKfGet = Mods.KillFeedSkins.get
-	Mods.KillFeedSkins.get = function(weapon, skin, ...)
-		local wType = tostring(weapon or ""):lower()
-		if (wType == "bat" or wType == "knife") and (skin == nil or skin == "" or skin == "default") then
-			local held = Helper.getHeldWeaponType()
-			local recentSwing = (os.clock() - State.LastSwingTime) <= 1.5
-			if held == wType or (recentSwing and State.LastSwingWeapon == wType) then
-				local equipped = State.EquippedSkins[wType]
-				if equipped and equipped ~= "default" then
-					return origKfGet(wType, equipped, ...)
-				end
-			end
-		end
-		return origKfGet(weapon, skin, ...)
 	end
 end
 
@@ -4151,7 +4421,7 @@ function Skin3D.runVfxTest()
 		dummyPart.Anchored = true
 		dummyPart.CanCollide = false
 		dummyPart.Transparency = 1
-		dummyPart.CFrame = hrp.CFrame * CFrame.new(0, 0, -5)
+		dummyPart.CFrame = hrp.CFrame * CFrame.new(0, 0, -6)
 		dummyPart.Parent = dummy
 		dummy.Parent = workspace
 		Svc.Debris:AddItem(dummy, 2)
@@ -4161,7 +4431,7 @@ function Skin3D.runVfxTest()
 			VfxSys.triggerKillVFX(dummyPart.Position, wType, dummy)
 		end)
 	end
-	Helper.notify("VFX Test [F10]", "เทสเอฟเฟกต์หลังสังหาร + กรอบจอ + โซ่ตรวนเรียบร้อย!")
+	Helper.notify("VFX Test [F10]", "เทสกรอบจอตอนตีตาย + โซ่ตรวน Shadow Chain เรียบร้อย!")
 end
 
 -- ============================================================================
@@ -5048,13 +5318,17 @@ local function buildStarHubUI()
 	local VfxRight = VfxMenu:Page()
 
 	VfxLeft:Label("ตั้งค่าเอฟเฟกต์การตี/สังหาร")
-	local killBorderToggle = VfxLeft:Toggle("เอฟเฟกต์กรอบจอตอนตีตาย (เฉพาะเราฆ่า)", false, DeathHitVfxConfig.EnableKillBorder, false, function(state)
+	local killBorderToggle = VfxLeft:Toggle("กรอบจอเอฟเฟกต์ตอนตีเขาตาย", false, DeathHitVfxConfig.EnableKillBorder, false, function(state)
 		DeathHitVfxConfig.EnableKillBorder = state
 		Helper.unlockModuleUpvalues(Mods.SkinHitFx)
 		Helper.unlockModuleUpvalues(Mods.FivemSkinFx)
 		for _, m in ipairs(Mods.UniqueHakuroModules) do
 			Helper.unlockModuleUpvalues(m)
 		end
+	end)
+
+	local chainEveryKillToggle = VfxLeft:Toggle("โซ่ตรวน Shadow Chain ขึ้นทุกคิล", false, DeathHitVfxConfig.ShadowChainEveryKill, false, function(state)
+		DeathHitVfxConfig.ShadowChainEveryKill = state
 	end)
 
 	local hitOnDeathToggle = VfxLeft:Toggle("ลดขั้นเป็น Hit VFX ตอนตาย", false, DeathHitVfxConfig.UseHitVfxOnDeath, false, function(state)
@@ -5065,7 +5339,7 @@ local function buildStarHubUI()
 		DeathHitVfxConfig.DisableHitVfxOnAlive = state
 	end)
 
-	local keepFinisherToggle = VfxLeft:Toggle("เอฟเฟกต์หลังสังหาร + โซ่ตรวน Shadow Chain", false, DeathHitVfxConfig.KeepKillFinisher, false, function(state)
+	local keepFinisherToggle = VfxLeft:Toggle("เอฟเฟกต์หลังสังหาร (Finisher)", false, DeathHitVfxConfig.KeepKillFinisher, false, function(state)
 		DeathHitVfxConfig.KeepKillFinisher = state
 	end)
 
@@ -5170,6 +5444,7 @@ local function buildStarHubUI()
 			scaleBtn.SetText("ขนาดอาวุธ: x" .. tostring(State.ScaleMultiplier.bat) .. " [F9]")
 
 			killBorderToggle.Set(DeathHitVfxConfig.EnableKillBorder, true)
+			chainEveryKillToggle.Set(DeathHitVfxConfig.ShadowChainEveryKill, true)
 			hitOnDeathToggle.Set(DeathHitVfxConfig.UseHitVfxOnDeath, true)
 			disableAliveToggle.Set(DeathHitVfxConfig.DisableHitVfxOnAlive, true)
 			keepFinisherToggle.Set(DeathHitVfxConfig.KeepKillFinisher, true)
@@ -5192,4 +5467,4 @@ end
 buildStarHubUI()
 
 Skin3D.refreshCharacterWeapons()
-Helper.notify("STAR HUB พร้อมใช้งาน", "ป้ายคิลเฉพาะเรา + กรอบจอตอนตีตาย + โซ่ตรวน Shadow Chain ครบแล้ว! [F10 เทส]")
+Helper.notify("STAR HUB พร้อมใช้งาน", "อ่านป้ายคิลชื่อเราฝั่งซ้าย + กรอบจอ + โซ่ตรวน 3D ครบแล้ว! [F10 เทส]")
