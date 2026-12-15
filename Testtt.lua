@@ -1,7 +1,4 @@
--- STAR HUB | Fixed KillFeed Banner Theme (Left-Killer Only) + 3+ KillStreak Real CursedChainFinisher
--- [FIXED]:
--- 1. ป้ายคิลเปลี่ยนธีมตามสกินไม้พลู/มีดที่ใช้ เฉพาะแถวที่ชื่อเราอยู่ฝั่งซ้าย (คนฆ่า)
--- 2. เอฟเฟกต์โซ่ตรวน Shadow Chain ขึ้นตั้งแต่คิลที่ 3 ขึ้นไป (KillStreak >= 3) + ดึง CursedChainFinisher/ChainRig ของเกมเต็มรูปแบบ
+-- STAR HUB | Fixed KillFeed Banner Theme + 3+ KillStreak Native ChainRig & FinisherPlayer (Client-Only)
 
 local Svc = {
 	Players = game:GetService("Players"),
@@ -1572,7 +1569,7 @@ for _, m in ipairs(Mods.ExtraFinisherModules) do
 end
 
 -- ============================================================================
--- 5. สแกนเทมเพลต VFX/Sound + กรอบจอเอฟเฟกต์ตอนฆ่า + โซ่ตรวน Shadow Chain (คิล >= 3)
+-- 5. สแกนเทมเพลต VFX/Sound + กรอบจอ + Native ChainRig & FinisherPlayer (Client-Only)
 -- ============================================================================
 function VfxSys.hasVisualVfx(inst)
 	if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail") or inst:IsA("Light") then return true end
@@ -1886,308 +1883,197 @@ do
 	end
 end
 
--- สร้างโซ่ตรวน 3D 6 เส้น + วงแหวนรูนคำสาป + เรียกใช้ ChainRig ของเกมให้เกาะติดชิ้นส่วนศพเป้าหมายอย่างสมบูรณ์
-function VfxSys.spawnReal3DCursedChain(pos, victimChar)
+-- ดึง ChainRig + Config + FinisherPlayer ของแท้จาก CursedChainFinisher มาเล่นฝั่ง Client (เห็นแค่เราคนเดียว)
+function VfxSys.playCursedChainFinisher(pos, victimChar)
+	local char = LocalPlayer.Character
+	local victimPlayer = victimChar and Svc.Players:GetPlayerFromCharacter(victimChar) or nil
 	local centerPos = pos
 	if victimChar and victimChar.Parent then
 		local r = Helper.getTargetRootPosition(victimChar)
 		if r then centerPos = r end
 	end
 
-	-- 1) เรียกใช้ ChainRig ของตัวเกมโดยตรงถ้ามี (newKit / newChain / attachPos / explode)
-	if type(Mods.ChainRig) == "table" then
-		pcall(function()
-			if type(Mods.ChainRig.newKit) == "function" then
-				local kit = Mods.ChainRig.newKit(victimChar or workspace, centerPos)
-				if type(kit) == "table" and type(kit.explode) == "function" then
-					task.delay(0.95, function() pcall(kit.explode, kit) end)
-				end
-			elseif type(Mods.ChainRig.play) == "function" then
-				Mods.ChainRig.play(victimChar, centerPos)
-			end
-		end)
-	end
-
-	local container = Instance.new("Folder")
-	container.Name = "Saimai3DCursedChain"
-	Cache.CustomInstances[container] = true
-	container.Parent = workspace
-
-	local anchorPart = Instance.new("Part")
-	anchorPart.Anchored = true
-	anchorPart.CanCollide = false
-	anchorPart.CanTouch = false
-	anchorPart.CanQuery = false
-	anchorPart.Transparency = 1
-	anchorPart.Size = Vector3.new(0.2, 0.2, 0.2)
-	anchorPart.CFrame = CFrame.new(centerPos)
-	anchorPart.Parent = container
-
-	local light = Instance.new("PointLight")
-	light.Color = Color3.fromRGB(240, 25, 50)
-	light.Brightness = 6.5
-	light.Range = 22
-	light.Parent = anchorPart
-
-	-- วงแหวนคำสาปบนพื้น 2 ชั้น + เสาแสงสีแดงดำตรงจุดสังหาร
-	local floorY = centerPos.Y - 2.6
-	local rayRes = workspace:Raycast(centerPos + Vector3.new(0, 1, 0), Vector3.new(0, -10, 0))
-	if rayRes then
-		floorY = rayRes.Position.Y + 0.05
-	end
-
-	local rings = {}
-	for rIdx = 1, 2 do
-		local ring = Instance.new("Part")
-		ring.Anchored = true
-		ring.CanCollide = false
-		ring.CanTouch = false
-		ring.CanQuery = false
-		ring.Material = Enum.Material.Neon
-		ring.Color = rIdx == 1 and Color3.fromRGB(235, 25, 45) or Color3.fromRGB(35, 8, 15)
-		ring.Shape = Enum.PartType.Cylinder
-		ring.Size = Vector3.new(0.14, rIdx == 1 and 8.5 or 12.0, rIdx == 1 and 8.5 or 12.0)
-		ring.CFrame = CFrame.new(centerPos.X, floorY, centerPos.Z) * CFrame.Angles(0, 0, math.rad(90))
-		ring.Transparency = 0.12
-		ring.Parent = container
-		table.insert(rings, ring)
-	end
-
-	-- เส้นโซ่ตรวน 6 ทิศทางพุ่งเข้าพันธนาการจุดสำคัญบนตัวละครเป้าหมาย (หัว, อก, แขนซ้าย-ขวา, ขา)
-	local targetLimbs = {}
-	if victimChar and victimChar.Parent then
-		for _, partName in ipairs({ "UpperTorso", "Torso", "Head", "LeftUpperArm", "RightUpperArm", "Left Arm", "Right Arm", "HumanoidRootPart" }) do
-			local lp = victimChar:FindFirstChild(partName)
-			if lp and lp:IsA("BasePart") then
-				table.insert(targetLimbs, lp)
-			end
-		end
-	end
-
-	local chainBeams = {}
-	local angles = { 30, 90, 150, 210, 270, 330 }
-	local chainTex = (Mods.FinisherConfig and (Mods.FinisherConfig.ChainTexture or Mods.FinisherConfig.Texture)) or "rbxassetid://6060542021"
-
-	for idx, deg in ipairs(angles) do
-		local rad = math.rad(deg)
-		local radius = (idx % 2 == 0) and 10.5 or 8.0
-		local heightOff = (idx % 3 == 0) and 6.5 or ((idx % 2 == 0) and 2.5 or -2.2)
-		local startPos = centerPos + Vector3.new(math.cos(rad) * radius, heightOff, math.sin(rad) * radius)
-		local boundLimb = (#targetLimbs > 0) and targetLimbs[((idx - 1) % #targetLimbs) + 1] or nil
-		local fallbackEnd = centerPos + Vector3.new(math.cos(rad) * 0.55, (idx % 2 == 0) and 0.9 or -0.3, math.sin(rad) * 0.55)
-
-		local pStart = Instance.new("Part")
-		pStart.Anchored = true
-		pStart.CanCollide = false
-		pStart.CanTouch = false
-		pStart.CanQuery = false
-		pStart.Transparency = 1
-		pStart.Size = Vector3.new(0.2, 0.2, 0.2)
-		pStart.CFrame = CFrame.new(startPos)
-		pStart.Parent = container
-
-		local pTip = Instance.new("Part")
-		pTip.Anchored = true
-		pTip.CanCollide = false
-		pTip.CanTouch = false
-		pTip.CanQuery = false
-		pTip.Material = Enum.Material.Neon
-		pTip.Color = Color3.fromRGB(245, 35, 55)
-		pTip.Size = Vector3.new(0.55, 0.55, 1.35)
-		pTip.CFrame = CFrame.lookAt(startPos, fallbackEnd)
-		pTip.Parent = container
-
-		local att0 = Instance.new("Attachment", pStart)
-		local att1 = Instance.new("Attachment", pTip)
-
-		local beam = Instance.new("Beam")
-		beam.Attachment0 = att0
-		beam.Attachment1 = att1
-		beam.FaceCamera = true
-		beam.Width0 = 1.05
-		beam.Width1 = 1.05
-		beam.Texture = chainTex
-		beam.TextureMode = Enum.TextureMode.Wrap
-		beam.TextureLength = 2.0
-		beam.TextureSpeed = 1.5
-		beam.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(75, 12, 22)),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(235, 30, 50)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 95, 115)),
-		})
-		beam.LightEmission = 0.9
-		beam.Parent = pStart
-
-		-- แท่งโซ่โลหะสีดำ-แดงประกอบตามแนวโซ่
-		local linkBar = Instance.new("Part")
-		linkBar.Anchored = true
-		linkBar.CanCollide = false
-		linkBar.CanTouch = false
-		linkBar.CanQuery = false
-		linkBar.Material = Enum.Material.Metal
-		linkBar.Color = Color3.fromRGB(28, 10, 14)
-		linkBar.Size = Vector3.new(0.36, 0.36, 0.5)
-		linkBar.CFrame = CFrame.lookAt(startPos, fallbackEnd)
-		linkBar.Parent = container
-
-		table.insert(chainBeams, {
-			startPos = startPos,
-			fallbackEnd = fallbackEnd,
-			boundLimb = boundLimb,
-			rad = rad,
-			tip = pTip,
-			bar = linkBar,
-			beam = beam,
-		})
-	end
-
-	-- อนิเมชันพุ่งโซ่เข้าล็อกตัวเป้าหมาย (0.20 วิ) + เกาะตามตัวละครที่ล้มลง (1.1 วิ) + ระเบิดสลาย
-	task.spawn(function()
-		local t0 = os.clock()
-		while (os.clock() - t0) < 0.20 and container.Parent do
-			local alpha = math.clamp((os.clock() - t0) / 0.20, 0, 1)
-			local ease = 1 - math.pow(1 - alpha, 3)
-			for _, cb in ipairs(chainBeams) do
-				local targetPt = (cb.boundLimb and cb.boundLimb.Parent) and cb.boundLimb.Position or cb.fallbackEnd
-				local curTip = cb.startPos:Lerp(targetPt, ease)
-				local dist = (curTip - cb.startPos).Magnitude
-				local mid = (cb.startPos + curTip) * 0.5
-				cb.tip.CFrame = CFrame.lookAt(curTip, targetPt)
-				cb.bar.Size = Vector3.new(0.32, 0.32, math.max(0.2, dist))
-				cb.bar.CFrame = CFrame.lookAt(mid, curTip)
-			end
-			Svc.RunService.Heartbeat:Wait()
-		end
-
-		-- เอฟเฟกต์ระเบิดโซ่ตรวนตอนล็อกครบ 6 เส้น
-		local burst = Instance.new("ParticleEmitter")
-		burst.Color = ColorSequence.new(Color3.fromRGB(250, 35, 55), Color3.fromRGB(50, 8, 16))
-		burst.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.05), NumberSequenceKeypoint.new(1, 0) })
-		burst.Lifetime = NumberRange.new(0.45, 0.95)
-		burst.Speed = NumberRange.new(16, 32)
-		burst.SpreadAngle = Vector2.new(180, 180)
-		burst.LightEmission = 1
-		burst.Rate = 0
-		burst.Parent = anchorPart
-		burst:Emit(48)
-
-		-- ดึงโซ่ตามตัวละครเป้าหมายระหว่างล้ม (1.05 วิ)
-		local holdStart = os.clock()
-		while (os.clock() - holdStart) < 1.05 and container.Parent do
-			for _, cb in ipairs(chainBeams) do
-				local targetPt = (cb.boundLimb and cb.boundLimb.Parent) and cb.boundLimb.Position or cb.fallbackEnd
-				local dist = (targetPt - cb.startPos).Magnitude
-				local mid = (cb.startPos + targetPt) * 0.5
-				cb.tip.CFrame = CFrame.lookAt(targetPt, targetPt + Vector3.new(math.cos(cb.rad), 0, math.sin(cb.rad)))
-				cb.bar.Size = Vector3.new(0.32, 0.32, math.max(0.2, dist))
-				cb.bar.CFrame = CFrame.lookAt(mid, targetPt)
-			end
-			Svc.RunService.Heartbeat:Wait()
-		end
-
-		-- เฟดจางหาย
-		for _, r in ipairs(rings) do
-			if r and r.Parent then
-				Svc.TweenService:Create(r, TweenInfo.new(0.4), { Transparency = 1 }):Play()
-			end
-		end
-		for _, cb in ipairs(chainBeams) do
-			if cb.tip and cb.tip.Parent then
-				Svc.TweenService:Create(cb.tip, TweenInfo.new(0.4), { Transparency = 1 }):Play()
-				Svc.TweenService:Create(cb.bar, TweenInfo.new(0.4), { Transparency = 1 }):Play()
-			end
-		end
-		Svc.TweenService:Create(light, TweenInfo.new(0.4), { Brightness = 0 }):Play()
-		task.wait(0.45)
-		if container and container.Parent then container:Destroy() end
-	end)
-end
-
--- เรียกใช้เอฟเฟกต์โซ่ตรวน Shadow Chain (ยิง FinisherEvent ของเกม + FinisherPlayer + โซ่ 3D)
-function VfxSys.playCursedChainFinisher(pos, victimChar)
-	local char = LocalPlayer.Character
-	local victimPlayer = victimChar and Svc.Players:GetPlayerFromCharacter(victimChar) or nil
-	local played = false
-
 	local finData = {
 		attacker = char,
 		attackerModel = char,
+		attackerCharacter = char,
 		attackerPlayer = LocalPlayer,
+		attackerUserId = LocalPlayer.UserId,
 		killer = char,
 		killerModel = char,
+		killerCharacter = char,
 		killerPlayer = LocalPlayer,
+		killerUserId = LocalPlayer.UserId,
 		victim = victimChar,
 		victimModel = victimChar,
+		victimCharacter = victimChar,
 		victimPlayer = victimPlayer,
+		victimUserId = victimPlayer and victimPlayer.UserId or 0,
 		target = victimChar,
 		targetModel = victimChar,
+		targetCharacter = victimChar,
 		targetPlayer = victimPlayer,
-		position = pos,
-		pos = pos,
-		origin = pos,
-		cframe = CFrame.new(pos),
+		character = victimChar,
+		model = victimChar,
+		position = centerPos,
+		pos = centerPos,
+		origin = centerPos,
+		cframe = CFrame.new(centerPos),
 		skin = "shadowchain",
 		hitFx = "fm_cursedchain",
 		streak = State.KillStreakCount,
 		kills = State.KillStreakCount,
 		isMine = true,
 		isKill = true,
-		killBorder = DeathHitVfxConfig.EnableKillBorder,
-		showBorder = DeathHitVfxConfig.EnableKillBorder,
-		border = DeathHitVfxConfig.EnableKillBorder,
-		screenFx = DeathHitVfxConfig.EnableKillBorder,
 	}
 
 	State.InternalVfxDepth += 1
 
-	-- 1) ยิงเข้า CursedChainFinisher.FinisherEvent.OnClientEvent ของตัวเกมโดยตรง
-	if Mods.FinisherEvent and Ext.getconnections then
-		pcall(function()
-			for _, conn in ipairs(Ext.getconnections(Mods.FinisherEvent.OnClientEvent)) do
-				if conn.Function then
-					task.spawn(conn.Function, "play", finData)
-					played = true
+	-- 1) เรียก FinisherPlayer.play ของเกมโดยตรง (เหมือนตอน FinisherEvent.OnClientEvent("play", a2) ทำงาน)
+	if Mods.FinisherPlayer and type(Mods.FinisherPlayer.play) == "function" then
+		pcall(Mods.FinisherPlayer.play, finData)
+	end
+
+	-- 2) รัน ChainRig ของแท้จาก ReplicatedStorage.CursedChainFinisher.ChainRig + Config
+	if type(Mods.ChainRig) == "table" and type(Mods.ChainRig.newKit) == "function" and type(Mods.ChainRig.newChain) == "function" then
+		task.spawn(function()
+			local cfg = (type(Mods.FinisherConfig) == "table" and Mods.FinisherConfig.Visual and Mods.FinisherConfig.Assets)
+				and Mods.FinisherConfig
+				or {
+					Visual = {
+						LinkLength = 0.85,
+						LinkWidth = 0.45,
+						LinkThickness = 0.16,
+						LinkMaterial = Enum.Material.Neon,
+						LinkColor = Color3.fromRGB(220, 25, 45),
+						LinkReflectance = 0.2,
+					},
+					Assets = {
+						ChainLinkMeshId = "",
+						ChainLinkMeshScale = 1,
+					},
+				}
+
+			local okKit, kit = pcall(Mods.ChainRig.newKit, cfg, 1.15, Mods.FinisherRoot)
+			if not okKit or type(kit) ~= "table" then return end
+
+			local folder = Instance.new("Folder")
+			folder.Name = "SaimaiNativeChainRig"
+			Cache.CustomInstances[folder] = true
+			folder.Parent = workspace
+
+			-- เล่นเสียงของแท้จาก CursedChainFinisher.Config.Sounds หรือ FivemSkinFx.SOUNDS
+			local sndList = VfxSys.ServerSoundTemplates.cursedchain or VfxSys.ServerSoundTemplates.shadowchain
+			if sndList and #sndList > 0 then
+				local sndAnchor = Instance.new("Part")
+				sndAnchor.Anchored = true
+				sndAnchor.CanCollide = false
+				sndAnchor.Transparency = 1
+				sndAnchor.CFrame = CFrame.new(centerPos)
+				sndAnchor.Parent = folder
+				for i = 1, math.min(#sndList, 2) do
+					local s = sndList[i]:Clone()
+					s.Parent = sndAnchor
+					s:Play()
 				end
 			end
+
+			local targetLimbs = {}
+			if victimChar and victimChar.Parent then
+				for _, partName in ipairs({ "UpperTorso", "Torso", "HumanoidRootPart", "Head", "LeftUpperArm", "RightUpperArm" }) do
+					local p = victimChar:FindFirstChild(partName)
+					if p and p:IsA("BasePart") then
+						table.insert(targetLimbs, p)
+					end
+				end
+			end
+
+			local chains = {}
+			local chainCount = 6
+			for i = 1, chainCount do
+				local ang = math.rad((360 / chainCount) * (i - 1) + 15)
+				local dist = (i % 2 == 0) and 8.5 or 6.5
+				local anchorPos = centerPos + Vector3.new(math.cos(ang) * dist, -2.5, math.sin(ang) * dist)
+				local ray = workspace:Raycast(anchorPos + Vector3.new(0, 4, 0), Vector3.new(0, -10, 0))
+				if ray then anchorPos = ray.Position end
+
+				local limb = (#targetLimbs > 0) and targetLimbs[((i - 1) % #targetLimbs) + 1] or nil
+				local fallbackCF = CFrame.new(centerPos + Vector3.new(0, (i % 2 == 0) and 0.6 or -0.4, 0))
+
+				local okChain, ch = pcall(Mods.ChainRig.newChain, kit, folder, {
+					anchor = anchorPos,
+					getAttach = function()
+						if limb and limb.Parent then
+							return limb.CFrame
+						end
+						return fallbackCF
+					end,
+					riseDir = Vector3.new(0, 1, 0),
+					finalLen = 11,
+					maxLinks = 26,
+					wrapLinks = (i <= 2) and 10 or 0,
+					wrapRadius = (i == 1) and 1.15 or 0.85,
+					phase = i * 1.1,
+				})
+				if okChain and ch then
+					table.insert(chains, ch)
+				end
+			end
+
+			local tStart = os.clock()
+			local exploded = false
+			local rng = Random.new()
+			local lastTick = tStart
+
+			while (os.clock() - tStart) < 2.1 and folder.Parent do
+				local now = os.clock()
+				local dt = math.min(now - lastTick, 0.05)
+				lastTick = now
+				local elapsed = now - tStart
+
+				local partsBuf = {}
+				local cfBuf = {}
+
+				if elapsed < 1.35 then
+					local ext = math.clamp(elapsed / 0.22, 0, 1)
+					local pull = math.clamp((elapsed - 0.12) / 0.25, 0, 1)
+					for _, ch in ipairs(chains) do
+						ch.extend = ext
+						ch.w = pull
+						ch.sag = (1 - pull) * 1.2
+						ch.vib = (elapsed > 0.35 and elapsed < 1.2) and 0.08 or 0
+						ch.wrapAlpha = math.clamp(1 - ((elapsed - 0.25) / 0.2), 0, 1)
+						ch.wrapSpin = elapsed * 4.5
+						ch:update(elapsed, partsBuf, cfBuf)
+					end
+				else
+					if not exploded then
+						exploded = true
+						for _, ch in ipairs(chains) do
+							ch:explode(centerPos, rng)
+						end
+					end
+					local fadeAlpha = math.clamp((elapsed - 1.35) / 0.75, 0, 1)
+					for _, ch in ipairs(chains) do
+						ch:updateDebris(dt, fadeAlpha, partsBuf, cfBuf)
+					end
+				end
+
+				if #partsBuf > 0 then
+					workspace:BulkMoveTo(partsBuf, cfBuf, Enum.BulkMoveMode.FireCFrameChanged)
+				end
+				Svc.RunService.Heartbeat:Wait()
+			end
+
+			for _, p in ipairs(kit.proto) do
+				if p then p:Destroy() end
+			end
+			if folder.Parent then folder:Destroy() end
 		end)
 	end
 
-	-- 2) เรียกผ่าน SkinHitFx และ FivemSkinFx โดยส่ง isKill = true
-	if Mods.SkinHitFx then
-		if type(Mods.SkinHitFx.play) == "function" then
-			played = pcall(Mods.SkinHitFx.play, "fm_cursedchain", pos, true, victimChar) or played
-		else
-			played = VfxSys.invokeModuleByRole(Mods.SkinHitFx, { "play", "kill", "finisher" }, "fm_cursedchain", pos, true, victimChar) or played
-		end
-	end
-
-	if Mods.FivemSkinFx then
-		if type(Mods.FivemSkinFx.play) == "function" then
-			played = pcall(Mods.FivemSkinFx.play, "fm_cursedchain", pos, true, victimChar) or played
-		else
-			played = VfxSys.invokeModuleByRole(Mods.FivemSkinFx, { "play", "kill", "finisher", "spawn" }, "fm_cursedchain", pos, true, victimChar) or played
-		end
-	end
-
-	-- 3) เรียก FinisherPlayer.play ของตัวเกม
-	if Mods.FinisherPlayer then
-		if type(Mods.FinisherPlayer.play) == "function" then
-			played = pcall(Mods.FinisherPlayer.play, finData) or played
-			played = pcall(Mods.FinisherPlayer.play, victimChar, pos, LocalPlayer) or played
-		else
-			played = VfxSys.invokeModuleByRole(Mods.FinisherPlayer, { "play", "start", "trigger", "spawn" }, finData) or played
-		end
-	end
-
-	for _, m in ipairs(Mods.ExtraFinisherModules) do
-		played = VfxSys.invokeModuleByRole(m, { "play", "start", "trigger", "spawn" }, finData) or played
-	end
-
 	State.InternalVfxDepth -= 1
-
-	-- 4) สร้างโซ่ตรวน 3D 6 เส้น + วงแหวนคำสาปเกาะติดตัวเป้าหมายสมบูรณ์
-	VfxSys.spawnReal3DCursedChain(pos, victimChar)
-	VfxSys.emitServerVfxBurst(pos, "shadowchain", "fm_cursedchain", true)
+	VfxSys.emitServerVfxBurst(centerPos, "shadowchain", "fm_cursedchain", true)
 	return true
 end
 
@@ -2408,7 +2294,6 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar, forceChainTest)
 				Cache.NativeFiredStamp.skinHitFx = now
 				nativeKillPlayed = VfxSys.playCursedChainFinisher(pos, victimChar) or nativeKillPlayed
 			else
-				-- คิลที่ 1 และ 2 เล่นเอฟเฟกต์สังหารสีแดงดำของสกิน รอคิลที่ 3 ขึ้นไปจึงปล่อยโซ่ตรวนเต็มรูปแบบ
 				VfxSys.emitServerVfxBurst(pos, "shadowchain", "fm_cursedchain", true)
 				nativeKillPlayed = true
 			end
@@ -3050,7 +2935,7 @@ function NetSys.isMultiRowFeedList(container)
 	return false
 end
 
--- [ข้อ 1]: เปลี่ยนธีมแบนเนอร์/ไอคอน/สีพื้นหลัง/ขอบใน KillFeed เฉพาะแถวที่ชื่อเราอยู่ฝั่งซ้าย (คนฆ่า)
+-- เปลี่ยนธีมแบนเนอร์/ไอคอน/สีพื้นหลัง/ขอบใน KillFeed เฉพาะแถวที่ชื่อเราอยู่ฝั่งซ้าย (คนฆ่า)
 function NetSys.applySkinToKillfeedRow(item, wType, skinId)
 	if not item or not item.Parent then return end
 	if wType ~= "bat" and wType ~= "knife" then return end
@@ -3125,7 +3010,6 @@ function NetSys.applySkinToKillfeedRow(item, wType, skinId)
 	end)
 end
 
--- เดินขึ้นไปหา Root ของแถว KillFeed 1 แถว (ต้องเป็นลูกโดยตรงของ UIListLayout / ScrollingFrame)
 function NetSys.resolveFeedRowRoot(inst)
 	local cur = inst
 	while cur and cur.Parent do
@@ -3143,15 +3027,12 @@ function NetSys.resolveFeedRowRoot(inst)
 	return inst
 end
 
--- อ่านชื่อเราจากป้ายคิล (ฝั่งซ้าย = คนฆ่า, ฝั่งขวา = คนตาย)
--- เปลี่ยนธีมแบนเนอร์ตามไม้ที่ใช้ + สั่งรันเอฟเฟกต์ + กรอบจอ + โซ่ตรวน (ถ้าคิล >= 3)
 function NetSys.checkKillfeedItem(rawItem)
 	if not rawItem or not rawItem.Parent then return end
 	local item = NetSys.resolveFeedRowRoot(rawItem)
 	if not item or not item.Parent then return end
 	if NetSys.isMultiRowFeedList(item) then return end
 
-	-- ถ้าแถวนี้เคยยืนยันแล้วว่าเป็นแถวที่เราฆ่า ให้อัปเดตธีมสกินซ้ำได้ทันที (กรณีรูปแบนเนอร์โหลดช้ากว่าข้อความ)
 	if Cache.ConfirmedOurFeedRows[item] then
 		local saved = Cache.ConfirmedOurFeedRows[item]
 		NetSys.applySkinToKillfeedRow(item, saved.wType, saved.skinId)
@@ -3170,7 +3051,6 @@ function NetSys.checkKillfeedItem(rawItem)
 	end
 	if #labels == 0 or #labels > 12 then return end
 
-	-- เรียงลำดับ TextLabel ในแถวนี้จากซ้ายไปขวา (X น้อย -> X มาก)
 	table.sort(labels, function(a, b)
 		return a.AbsolutePosition.X < b.AbsolutePosition.X
 	end)
@@ -3178,7 +3058,6 @@ function NetSys.checkKillfeedItem(rawItem)
 	local killerLabel = nil
 	local victimPlayer = nil
 
-	-- กรณีที่ 1: ชื่อคนฆ่าและคนตายอยู่ใน TextLabel เดียวกัน (เช่น "บอส AI ฆ่า kaiwa")
 	for _, lbl in ipairs(labels) do
 		local clean = Helper.stripRichText(lbl.Text or "")
 		if clean ~= "" then
@@ -3202,7 +3081,6 @@ function NetSys.checkKillfeedItem(rawItem)
 		end
 	end
 
-	-- กรณีที่ 2: ป้ายคิล Saimai Town แยก TextLabel ซ้าย (คนฆ่า) กับขวา (คนตาย)
 	if killerLabel and not victimPlayer then
 		for _, lbl in ipairs(labels) do
 			if lbl ~= killerLabel and lbl.AbsolutePosition.X < (killerLabel.AbsolutePosition.X - 4) then
@@ -3229,7 +3107,6 @@ function NetSys.checkKillfeedItem(rawItem)
 		end
 	end
 
-	-- ยืนยันแล้วว่าแถวนี้ "ชื่อเราอยู่ฝั่งซ้ายสุด (คนฆ่า)"
 	if killerLabel then
 		Cache.ProcessedFeedItems[item] = true
 
@@ -3243,7 +3120,6 @@ function NetSys.checkKillfeedItem(rawItem)
 			or (vChar and Helper.getTargetRootPosition(vChar))
 			or (LocalPlayer.Character and Helper.getTargetRootPosition(LocalPlayer.Character))
 
-		-- เลือกชนิดอาวุธที่กำลังถืออยู่จริง (หรือเพิ่งใช้ฟาด/แทง) เพื่อเปลี่ยนธีมป้ายคิลให้ตรงกับไม้ที่ใช้
 		local heldWType = Helper.getHeldWeaponType()
 		local wType = heldWType
 			or (pending and pending.wType)
@@ -3254,7 +3130,6 @@ function NetSys.checkKillfeedItem(rawItem)
 			if sid and sid ~= "default" then
 				Cache.ConfirmedOurFeedRows[item] = { wType = wType, skinId = sid }
 				NetSys.applySkinToKillfeedRow(item, wType, sid)
-				-- ย้ำอีกครั้งหลัง 1-2 เฟรม เผื่อสคริปต์ UI ของเกมเขียนทับรูปทีหลัง
 				task.defer(NetSys.applySkinToKillfeedRow, item, wType, sid)
 				task.delay(0.06, function()
 					if item and item.Parent then
@@ -3264,7 +3139,6 @@ function NetSys.checkKillfeedItem(rawItem)
 			end
 		end
 
-		-- สั่งรันเอฟเฟกต์ + กรอบจอ + โซ่ตรวน (ถ้าคิล >= 3) ทันทีจากการอ่านชื่อเราในป้ายคิล
 		if pos then
 			VfxSys.triggerKillVFX(pos, wType, vChar)
 		end
@@ -4542,7 +4416,7 @@ function Skin3D.runVfxTest()
 			VfxSys.triggerKillVFX(dummyPart.Position, wType, dummy, true)
 		end)
 	end
-	Helper.notify("VFX Test [F10]", "เทสกรอบจอ + โซ่ตรวน Shadow Chain 3D เรียบร้อย!")
+	Helper.notify("VFX Test [F10]", "เทสกรอบจอ + โซ่ตรวน Shadow Chain (Client-Only) เรียบร้อย!")
 end
 
 -- ============================================================================
@@ -5568,4 +5442,4 @@ end
 
 buildStarHubUI()
 Skin3D.refreshCharacterWeapons()
-Helper.notify("STAR HUB พร้อมใช้งาน", "ป้ายคิลเปลี่ยนธีมตามไม้ + โซ่ตรวนขึ้นคิลที่ 3+")
+Helper.notify("STAR HUB พร้อมใช้งาน", "ป้ายคิลเปลี่ยนธีมตามไม้ + โซ่ตรวน ChainRig ของแท้ (คิล 3+)")
