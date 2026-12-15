@@ -160,10 +160,10 @@ do
 		local lastPatchTick = 0
 		Svc.RunService.Heartbeat:Connect(function()
 			local now = os.clock()
-			if (now - lastPatchTick) < 0.15 then return end
+			if (now - lastPatchTick) < 0.25 then return end
 			lastPatchTick = now
 
-			if #patchedClosures == 0 or (now - lastRescan) >= 8.0 then
+			if #patchedClosures == 0 or (now - lastRescan) >= 10.0 then
 				lastRescan = now
 				scanAndPatchClientGuard()
 			end
@@ -666,8 +666,10 @@ for _, m in ipairs(Mods.ExtraFinisherModules) do
 end
 
 -- ============================================================================
--- 2. บล็อกเอฟเฟกต์กรอบจอ / ขอบมืด / จอแฟลช / BlurEffect ออกทั้งหมด
+-- 2. บล็อกเอฟเฟกต์กรอบจอ / ขอบมืด / จอแฟลช / Blur (Zero-Scan ลดแลคตอนสังหาร)
 -- ============================================================================
+local LastBorderClearTick = 0
+
 function BorderSys.isProtectedGameGui(inst)
 	if Cache.CustomInstances[inst] then return true end
 	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -772,17 +774,13 @@ function BorderSys.watchPostEffect(eff)
 	end
 end
 
+-- ใช้ระบบ Throttle ป้องกันการสแกนซ้ำซ้อนในเฟรมเดียวกัน (ลดอาการกระตุกตอนคิล)
 function BorderSys.clearKillScreenEffects()
-	pcall(function()
-		local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-		if pgui then
-			for _, desc in ipairs(pgui:GetDescendants()) do
-				if BorderSys.isScreenBorderGuiObject(desc) then
-					BorderSys.lockOutBorderGui(desc)
-				end
-			end
-		end
+	local now = os.clock()
+	if (now - LastBorderClearTick) < 0.35 then return end
+	LastBorderClearTick = now
 
+	pcall(function()
 		local containers = { Svc.Lighting }
 		if workspace.CurrentCamera then
 			table.insert(containers, workspace.CurrentCamera)
@@ -800,6 +798,18 @@ function BorderSys.clearKillScreenEffects()
 		end
 	end)
 end
+
+-- สแกน PlayerGui แค่ครั้งเดียวตอนเริ่มต้น จากนั้นใช้ DescendantAdded ดักจับรายชิ้นแทน
+task.defer(function()
+	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pgui then
+		for _, desc in ipairs(pgui:GetDescendants()) do
+			if BorderSys.isScreenBorderGuiObject(desc) then
+				BorderSys.lockOutBorderGui(desc)
+			end
+		end
+	end
+end)
 
 for _, child in ipairs(Svc.Lighting:GetChildren()) do
 	BorderSys.watchPostEffect(child)
@@ -1728,9 +1738,9 @@ function VfxSys.upgradeArgValue(val, sid, hitFx, forceHitMode)
 		if val.vignette ~= nil then val.vignette = false end
 		if val.Vignette ~= nil then val.Vignette = false end
 		if val.blur ~= nil then val.blur = false end
-		if val.Blur ~= nil then val.Blur = false end
+		if val.Blur ~= nil then val.blur = false end
 		if val.flash ~= nil then val.flash = false end
-		if val.Flash ~= nil then val.Flash = false end
+		if val.Flash ~= nil then val.flash = false end
 	end
 	return val
 end
@@ -1950,8 +1960,8 @@ do
 					if desc:IsA("ParticleEmitter") then
 						usedTemplate = true
 						desc.Enabled = false
-						local baseCnt = tonumber(desc:GetAttribute("EmitCount")) or 24
-						desc:Emit(isKill and baseCnt or math.max(8, math.floor(baseCnt * 0.45)))
+						local baseCnt = tonumber(desc:GetAttribute("EmitCount")) or 20
+						desc:Emit(isKill and baseCnt or math.max(6, math.floor(baseCnt * 0.4)))
 					elseif desc:IsA("Light") then
 						desc.Enabled = true
 					elseif desc:IsA("Sound") and desc.SoundId ~= "" then
@@ -1974,15 +1984,15 @@ do
 			local cols = SkinColorPalettes[skinId] or (hitFx and SkinColorPalettes[tostring(hitFx):lower()]) or { Color3.fromRGB(255, 230, 140), Color3.fromRGB(255, 140, 60) }
 			local light = Instance.new("PointLight")
 			light.Color = cols[1]
-			light.Brightness = isKill and 4.5 or 2.5
-			light.Range = isKill and 14 or 9
+			light.Brightness = isKill and 4.0 or 2.2
+			light.Range = isKill and 13 or 8
 			light.Parent = holder
 
 			local pe = Instance.new("ParticleEmitter")
 			pe.Texture = (Mods.HakuroConfig and Mods.HakuroConfig.Textures and Mods.HakuroConfig.Textures.Sparks) or "rbxasset://textures/particles/sparkles_main.dds"
 			pe.Color = ColorSequence.new(cols[1], cols[2])
 			pe.Size = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, isKill and 0.7 or 0.4),
+				NumberSequenceKeypoint.new(0, isKill and 0.65 or 0.35),
 				NumberSequenceKeypoint.new(1, 0),
 			})
 			pe.Transparency = NumberSequence.new({
@@ -1990,16 +2000,16 @@ do
 				NumberSequenceKeypoint.new(0.75, 0.35),
 				NumberSequenceKeypoint.new(1, 1),
 			})
-			pe.Lifetime = isKill and NumberRange.new(0.3, 0.7) or NumberRange.new(0.18, 0.35)
-			pe.Speed = isKill and NumberRange.new(15, 28) or NumberRange.new(8, 16)
+			pe.Lifetime = isKill and NumberRange.new(0.28, 0.62) or NumberRange.new(0.16, 0.32)
+			pe.Speed = isKill and NumberRange.new(14, 24) or NumberRange.new(8, 15)
 			pe.SpreadAngle = Vector2.new(180, 180)
 			pe.LightEmission = 1
 			pe.Rate = 0
 			pe.Parent = holder
-			pe:Emit(isKill and (usedTemplate and 12 or 28) or 12)
+			pe:Emit(isKill and (usedTemplate and 10 or 20) or 10)
 		end
 
-		Svc.Debris:AddItem(holder, isKill and 1.6 or 0.8)
+		Svc.Debris:AddItem(holder, isKill and 1.4 or 0.7)
 	end
 end
 
@@ -2274,8 +2284,6 @@ function VfxSys.triggerKillVFX(pos, wType, victimChar)
 	end
 
 	BorderSys.clearKillScreenEffects()
-	task.defer(BorderSys.clearKillScreenEffects)
-	task.delay(0.1, BorderSys.clearKillScreenEffects)
 end
 
 -- ============================================================================
@@ -2849,12 +2857,10 @@ function NetSys.checkKillfeedItem(item)
 				foundOurName = true
 				local firstOther, firstOtherPos = NetSys.findBestOtherPlayerInText(clean, nil)
 				if firstOther and firstOtherPos then
-					-- ถ้าชื่อคนอื่นขึ้นก่อนชื่อเรา แปลว่าเราโดนฆ่า (ไม่ใช่เราได้คิล) -> หยุดทันที
 					if firstOtherPos < myPos then
 						Cache.ProcessedFeedItems[item] = true
 						return
 					end
-					-- ชื่อเราขึ้นก่อนชื่อคนอื่น แปลว่าเราได้คิล!
 					victimPlayer = firstOther
 					break
 				else
@@ -2865,7 +2871,6 @@ function NetSys.checkKillfeedItem(item)
 		end
 	end
 
-	-- ถ้าไม่มีชื่อเราอยู่บนป้ายคิลเลย (คนอื่นฆ่ากันเอง) -> หยุดทันที ห้ามเปลี่ยนธีมป้ายคิลเด็ดขาด
 	if not foundOurName then return end
 
 	if not victimPlayer and killerLabelX and killerLabelY then
@@ -2882,7 +2887,6 @@ function NetSys.checkKillfeedItem(item)
 							bestX = lbl.AbsolutePosition.X
 							victimPlayer = cand
 						elseif dx < -5 then
-							-- ชื่อคนอื่นอยู่ด้านซ้ายของชื่อเรา (คนอื่นฆ่าเรา) -> หยุดทันที
 							Cache.ProcessedFeedItems[item] = true
 							return
 						end
@@ -2903,10 +2907,8 @@ function NetSys.checkKillfeedItem(item)
 		local wType = (pending and pending.wType) or Helper.getHeldWeaponType() or State.LastSwingWeapon
 		local sid = State.EquippedSkins[wType]
 
-		-- ใส่ธีมป้ายคิลเฉพาะตอนชื่อเราได้คิลเท่านั้น
 		NetSys.applySkinToKillfeedRow(item, wType, sid)
 
-		-- เล่นเอฟเฟกต์สังหารเมื่อป้ายคิลอ่านชื่อเราเป็นผู้สังหารเรียบร้อย
 		if pos then
 			VfxSys.triggerKillVFX(pos, wType, vChar)
 		end
@@ -2923,11 +2925,6 @@ pcall(function()
 				BorderSys.lockOutBorderGui(desc)
 				return
 			end
-			task.defer(function()
-				if desc and desc.Parent and BorderSys.isScreenBorderGuiObject(desc) then
-					BorderSys.lockOutBorderGui(desc)
-				end
-			end)
 
 			if Cache.CustomInstances[desc] then return end
 			if not (desc:IsA("Frame") or desc:IsA("CanvasGroup") or desc:IsA("TextLabel")) then return end
@@ -3035,7 +3032,6 @@ function NetSys.handleTargetDeathEvent(hum, targetChar)
 	if not pos then return end
 	local wType = Helper.getHeldWeaponType() or State.LastSwingWeapon
 
-	-- บันทึกตำแหน่งตายไว้รอป้ายคิลอ่านชื่อเรา หรือข้อมูล creator/killer ยืนยันก่อนปล่อยเอฟเฟกต์สังหาร
 	Cache.PendingDeathRecords[targetChar] = {
 		pos = pos,
 		time = os.clock(),
@@ -4038,7 +4034,6 @@ if Mods.KillFeedSkins then
 						return origKfGet(weapon, skin, killerOrCtx, ...)
 					end
 				else
-					-- ถ้าไม่ส่งบริบทคนฆ่ามา ให้เช็กว่าเพิ่งมีคิลที่ยืนยันชื่อเราภายใน 1.5 วิหรือไม่
 					local hasRecentVerifiedKill = false
 					local now = os.clock()
 					for _, t in pairs(Cache.VerifiedKillTargets) do
